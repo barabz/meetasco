@@ -32,6 +32,53 @@ class Token(BaseModel):
     user: UserOut
 
 
+# ── Board Members ─────────────────────────────────────────────────────────────
+class BoardMemberOut(BaseModel):
+    user: UserOut
+    role: str
+    joined_at: datetime
+    model_config = {"from_attributes": True}
+
+
+class BoardMemberAdd(BaseModel):
+    user_id: int
+    role: str = "member"
+
+
+class BoardMemberUpdate(BaseModel):
+    role: str
+
+
+# ── Board Invites ─────────────────────────────────────────────────────────────
+class BoardInviteCreate(BaseModel):
+    max_uses: Optional[int] = None
+    expires_at: Optional[datetime] = None
+
+
+class BoardInviteOut(BaseModel):
+    id: int
+    board_id: int
+    token: str
+    max_uses: Optional[int]
+    uses_count: int
+    expires_at: Optional[datetime]
+    is_active: bool
+    created_at: datetime
+    creator: UserOut
+    model_config = {"from_attributes": True}
+
+
+class InviteInfo(BaseModel):
+    board_id: int
+    board_title: str
+    board_color: str
+    token: str
+    is_active: bool
+    uses_count: int
+    max_uses: Optional[int]
+    expires_at: Optional[datetime]
+
+
 # ── Label ─────────────────────────────────────────────────────────────────────
 class LabelCreate(BaseModel):
     name: Optional[str] = ""
