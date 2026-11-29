@@ -1,5 +1,5 @@
 import { NavLink } from 'react-router-dom';
-import { Home, Calendar } from 'lucide-react';
+import { Home, Calendar, Users } from 'lucide-react';
 
 export default function Sidebar() {
   return (
@@ -17,6 +17,10 @@ export default function Sidebar() {
         <NavLink to="/calendar" className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`}>
           <Calendar size={18} />
           <span>Calendar</span>
+        </NavLink>
+        <NavLink to="/members" className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`}>
+          <Users size={18} />
+          <span>Members</span>
         </NavLink>
       </nav>
     </aside>

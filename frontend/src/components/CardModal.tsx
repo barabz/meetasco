@@ -1,6 +1,6 @@
-import { useState, useEffect, useRef } from 'react';
-import { X, Trash2, Check, MessageSquare, Send, Pencil } from 'lucide-react';
-import type { Card, User, List, Label, Comment } from '../types';
+import { useState, useEffect, useRef, useCallback } from 'react';
+import { X, Trash2, Check, MessageSquare, Send, Pencil, Paperclip, Download, Plus, Search, Tag } from 'lucide-react';
+import type { Card, User, List, Label, Comment, Attachment } from '../types';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/client';
 import { format, parseISO } from 'date-fns';
@@ -22,47 +22,127 @@ const LABEL_COLORS = [
   '#ec4899', '#f43f5e', '#64748b', '#475569',
 ];
 
+function formatBytes(bytes: number) {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function hexToRgb(hex: string) {
+  const r = parseInt(hex.slice(1, 3), 16);
+  const g = parseInt(hex.slice(3, 5), 16);
+  const b = parseInt(hex.slice(5, 7), 16);
+  return { r, g, b };
+}
+
+function getLabelTextColor(hex: string) {
+  const { r, g, b } = hexToRgb(hex);
+  const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
+  return lum > 0.5 ? '#000' : '#fff';
+}
+
+const TODAY_DATE = new Date().toISOString().slice(0, 10);
+
+function parseDeadline(dl: string | null) {
+  if (!dl) return { date: '', time: '' };
+  const d = dl.slice(0, 10);
+  const t = dl.slice(11, 16) || '00:00';
+  return { date: d, time: t };
+}
+
 export default function CardModal({ card, lists, users, boardLabels, onClose, onUpdated, onDeleted }: Props) {
   const { user: me } = useAuth();
-  const [title, setTitle]       = useState(card.title);
-  const [desc, setDesc]         = useState(card.description);
-  const [deadline, setDeadline] = useState(card.deadline ? card.deadline.slice(0, 16) : '');
-  const [completed, setCompleted] = useState(card.is_completed);
-  const [listId, setListId]     = useState(card.list_id);
-  const [saving, setSaving]     = useState(false);
+  const [title, setTitle]         = useState(card.title);
+  const [desc, setDesc]           = useState(card.description);
+  const init = parseDeadline(card.deadline);
+  const [deadlineDate, setDeadlineDate] = useState(init.date);
+  const [deadlineTime, setDeadlineTime] = useState(init.time);
+  const [saving, setSaving]       = useState(false);
 
-  // Labels state (local copy of which labels are on this card)
+  // Labels
   const [cardLabelIds, setCardLabelIds] = useState<number[]>(card.labels.map((l) => l.id));
-  // Members state
-  const [memberIds, setMemberIds] = useState<number[]>(card.members.map((u) => u.id));
+  const [allLabels, setAllLabels]       = useState<Label[]>(boardLabels);
+  const [showLabelDropdown, setShowLabelDropdown] = useState(false);
+  const [showCreateLabel, setShowCreateLabel]     = useState(false);
+  const [pickerColor, setPickerColor] = useState(LABEL_COLORS[0]);
+  const [pickerName, setPickerName]   = useState('');
+  const [editingLabel, setEditingLabel] = useState<Label | null>(null);
+  const labelDropdownRef = useRef<HTMLDivElement>(null);
+
+  // Members
+  const [memberIds, setMemberIds]       = useState<number[]>(card.members.map((u) => u.id));
+  const [showMemberPicker, setShowMemberPicker] = useState(false);
+  const [memberSearch, setMemberSearch] = useState('');
+  const memberPickerRef = useRef<HTMLDivElement>(null);
 
   // Comments
   const [comments, setComments]     = useState<Comment[]>([]);
   const [newComment, setNewComment] = useState('');
   const [editingCid, setEditingCid] = useState<number | null>(null);
   const [editContent, setEditContent] = useState('');
-  const commentsRef = useRef<HTMLDivElement>(null);
+  const commentsEndRef = useRef<HTMLDivElement>(null);
 
-  // Label picker
-  const [showLabelPicker, setShowLabelPicker] = useState(false);
-  const [pickerColor, setPickerColor] = useState(LABEL_COLORS[0]);
-  const [pickerName, setPickerName]   = useState('');
-  const [editingLabel, setEditingLabel] = useState<Label | null>(null);
-  const [allLabels, setAllLabels] = useState<Label[]>(boardLabels);
+  // Attachments
+  const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [uploading, setUploading]     = useState(false);
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  // Resizable comments panel
+  const [commentWidth, setCommentWidth] = useState(360);
+  const isResizing = useRef(false);
+  const startX = useRef(0);
+  const startWidth = useRef(0);
 
   useEffect(() => {
     api.get(`/api/cards/${card.id}/comments`).then(({ data }) => setComments(data));
+    api.get(`/api/cards/${card.id}/attachments`).then(({ data }) => setAttachments(data));
   }, [card.id]);
+
+  // Resizing mouse events
+  const handleResizeMouseDown = useCallback((e: React.MouseEvent) => {
+    isResizing.current = true;
+    startX.current = e.clientX;
+    startWidth.current = commentWidth;
+    e.preventDefault();
+  }, [commentWidth]);
+
+  useEffect(() => {
+    const onMove = (e: MouseEvent) => {
+      if (!isResizing.current) return;
+      const delta = startX.current - e.clientX;
+      setCommentWidth(Math.max(240, Math.min(600, startWidth.current + delta)));
+    };
+    const onUp = () => { isResizing.current = false; };
+    window.addEventListener('mousemove', onMove);
+    window.addEventListener('mouseup', onUp);
+    return () => { window.removeEventListener('mousemove', onMove); window.removeEventListener('mouseup', onUp); };
+  }, []);
+
+  // Close dropdowns on outside click
+  useEffect(() => {
+    function handler(e: MouseEvent) {
+      if (labelDropdownRef.current && !labelDropdownRef.current.contains(e.target as Node)) {
+        setShowLabelDropdown(false);
+      }
+      if (memberPickerRef.current && !memberPickerRef.current.contains(e.target as Node)) {
+        setShowMemberPicker(false);
+      }
+    }
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, []);
 
   const handleSave = async () => {
     setSaving(true);
     try {
+      const dl = deadlineDate
+        ? `${deadlineDate}T${deadlineTime || '00:00'}`
+        : null;
       const { data } = await api.put(`/api/cards/${card.id}`, {
         title: title.trim() || card.title,
         description: desc,
-        deadline: deadline || null,
-        is_completed: completed,
-        list_id: listId,
+        deadline: dl,
+        list_id: card.list_id,
       });
       onUpdated(data);
     } finally {
@@ -76,7 +156,7 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
     onDeleted(card.id);
   };
 
-  // ── Label toggle ────────────────────────────────────────────────────────
+  // ── Labels ──────────────────────────────────────────────────────────────────
   const toggleCardLabel = async (labelId: number) => {
     if (cardLabelIds.includes(labelId)) {
       await api.delete(`/api/cards/${card.id}/labels/${labelId}`);
@@ -87,12 +167,21 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
     }
   };
 
+  const boardId = allLabels[0]?.board_id ?? lists.find((l) => l.id === card.list_id)?.board_id ?? 0;
+
+  const handleCreateLabel = async () => {
+    if (!boardId) return;
+    const { data } = await api.post(`/api/boards/${boardId}/labels`, { color: pickerColor, name: pickerName });
+    setAllLabels((prev) => [...prev, data]);
+    setPickerName('');
+    setShowCreateLabel(false);
+  };
+
   const handleUpdateLabel = async () => {
     if (!editingLabel) return;
     const { data } = await api.put(`/api/labels/${editingLabel.id}`, { color: pickerColor, name: pickerName });
     setAllLabels((prev) => prev.map((l) => (l.id === editingLabel.id ? data : l)));
-    setEditingLabel(null);
-    setPickerName('');
+    setEditingLabel(null); setPickerName(''); setShowCreateLabel(false);
   };
 
   const handleDeleteLabel = async (labelId: number) => {
@@ -101,7 +190,7 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
     setCardLabelIds((prev) => prev.filter((id) => id !== labelId));
   };
 
-  // ── Member toggle ────────────────────────────────────────────────────────
+  // ── Members ─────────────────────────────────────────────────────────────────
   const toggleMember = async (userId: number) => {
     if (memberIds.includes(userId)) {
       await api.delete(`/api/cards/${card.id}/members/${userId}`);
@@ -112,13 +201,18 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
     }
   };
 
-  // ── Comments ─────────────────────────────────────────────────────────────
+  const filteredUsers = users.filter((u) =>
+    u.full_name.toLowerCase().includes(memberSearch.toLowerCase()) ||
+    u.username.toLowerCase().includes(memberSearch.toLowerCase())
+  );
+
+  // ── Comments ────────────────────────────────────────────────────────────────
   const handleAddComment = async () => {
     if (!newComment.trim()) return;
     const { data } = await api.post(`/api/cards/${card.id}/comments`, { content: newComment.trim() });
     setComments((prev) => [...prev, data]);
     setNewComment('');
-    setTimeout(() => commentsRef.current?.scrollTo({ top: 999999, behavior: 'smooth' }), 50);
+    setTimeout(() => commentsEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
   };
 
   const handleEditComment = async (commentId: number) => {
@@ -133,19 +227,36 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
     setComments((prev) => prev.filter((c) => c.id !== commentId));
   };
 
-  const boardId = allLabels[0]?.board_id ?? lists.find((l) => l.id === card.list_id)?.board_id ?? 0;
-
-  const handleCreateLabelFixed = async () => {
-    if (!pickerColor || !boardId) return;
-    const { data } = await api.post(`/api/boards/${boardId}/labels`, { color: pickerColor, name: pickerName });
-    setAllLabels((prev) => [...prev, data]);
-    setPickerName('');
+  // ── Attachments ─────────────────────────────────────────────────────────────
+  const handleFileUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    setUploading(true);
+    try {
+      const form = new FormData();
+      form.append('file', file);
+      const { data } = await api.post(`/api/cards/${card.id}/attachments`, form, {
+        headers: { 'Content-Type': 'multipart/form-data' },
+      });
+      setAttachments((prev) => [...prev, data]);
+    } finally {
+      setUploading(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
   };
+
+  const handleDeleteAttachment = async (id: number) => {
+    await api.delete(`/api/attachments/${id}`);
+    setAttachments((prev) => prev.filter((a) => a.id !== id));
+  };
+
+  const activeLabels = allLabels.filter((l) => cardLabelIds.includes(l.id));
 
   return (
     <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal-container card-modal">
-        {/* Header */}
+
+        {/* ── Header ── */}
         <div className="modal-header">
           <input
             className="modal-title-input"
@@ -156,159 +267,187 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
         </div>
 
         <div className="modal-body">
-          {/* Left column */}
+
+          {/* ── LEFT: main content ── */}
           <div className="modal-main">
-            {/* Completed + move */}
-            <div className="modal-row">
-              <label className="checkbox-label">
-                <input type="checkbox" checked={completed} onChange={(e) => setCompleted(e.target.checked)} />
-                Mark as completed
-              </label>
-            </div>
 
-            <div className="modal-field">
-              <label className="field-label">Description</label>
-              <textarea
-                className="modal-textarea"
-                rows={4}
-                placeholder="Add a description..."
-                value={desc}
-                onChange={(e) => setDesc(e.target.value)}
-              />
-            </div>
+            {/* ── Top functions row ── */}
+            <div className="modal-top-bar">
 
-            <div className="modal-field">
-              <label className="field-label">Deadline</label>
-              <input
-                type="datetime-local"
-                className="modal-input"
-                value={deadline}
-                onChange={(e) => setDeadline(e.target.value)}
-              />
-            </div>
-
-            <div className="modal-field">
-              <label className="field-label">Move to list</label>
-              <select className="modal-select" value={listId} onChange={(e) => setListId(Number(e.target.value))}>
-                {lists.map((l) => <option key={l.id} value={l.id}>{l.title}</option>)}
-              </select>
-            </div>
-
-            {/* Comments */}
-            <div className="modal-field">
-              <label className="field-label">
-                <MessageSquare size={14} style={{ marginRight: 6 }} />
-                Comments ({comments.length})
-              </label>
-              <div className="comments-list" ref={commentsRef}>
-                {comments.map((c) => (
-                  <div key={c.id} className="comment-item">
-                    <div
-                      className="comment-avatar"
-                      style={{ backgroundColor: c.author.avatar_color }}
-                    >
-                      {c.author.full_name[0].toUpperCase()}
-                    </div>
-                    <div className="comment-body">
-                      <div className="comment-meta">
-                        <span className="comment-author">{c.author.full_name}</span>
-                        <span className="comment-time">
-                          {format(parseISO(c.created_at), 'MMM d, h:mm a')}
-                        </span>
-                        {me?.id === c.author_id && (
-                          <div className="comment-actions">
-                            <button className="comment-action-btn" onClick={() => { setEditingCid(c.id); setEditContent(c.content); }}>
-                              <Pencil size={12} />
-                            </button>
-                            <button className="comment-action-btn danger" onClick={() => handleDeleteComment(c.id)}>
-                              <Trash2 size={12} />
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                      {editingCid === c.id ? (
-                        <div className="comment-edit">
-                          <textarea
-                            className="comment-textarea"
-                            value={editContent}
-                            autoFocus
-                            onChange={(e) => setEditContent(e.target.value)}
-                            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleEditComment(c.id); } if (e.key === 'Escape') setEditingCid(null); }}
-                          />
-                          <div className="comment-edit-actions">
-                            <button className="btn-primary btn-xs" onClick={() => handleEditComment(c.id)}>Save</button>
-                            <button className="btn-ghost btn-xs" onClick={() => setEditingCid(null)}>Cancel</button>
-                          </div>
-                        </div>
-                      ) : (
-                        <p className="comment-content">{c.content}</p>
-                      )}
-                    </div>
-                  </div>
-                ))}
+              {/* Deadline */}
+              <div className="top-bar-field">
+                <span className="top-bar-label">Due date</span>
+                <input
+                  type="date"
+                  className="modal-input deadline-date-input"
+                  value={deadlineDate}
+                  min={TODAY_DATE}
+                  onChange={(e) => setDeadlineDate(e.target.value)}
+                />
+                <input
+                  type="time"
+                  className="modal-input deadline-time-input"
+                  value={deadlineTime}
+                  disabled={!deadlineDate}
+                  onChange={(e) => setDeadlineTime(e.target.value)}
+                />
+                {deadlineDate && (
+                  <button
+                    className="deadline-clear-btn"
+                    title="Clear deadline"
+                    onClick={() => { setDeadlineDate(''); setDeadlineTime(''); }}
+                  >×</button>
+                )}
               </div>
-              <div className="comment-compose">
-                <div
-                  className="comment-avatar"
-                  style={{ backgroundColor: me?.avatar_color ?? '#7c3aed' }}
-                >
-                  {me?.full_name[0].toUpperCase() ?? '?'}
-                </div>
-                <div className="comment-input-wrap">
-                  <textarea
-                    className="comment-textarea"
-                    placeholder="Write a comment..."
-                    rows={2}
-                    value={newComment}
-                    onChange={(e) => setNewComment(e.target.value)}
-                    onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAddComment(); } }}
-                  />
-                  <button className="comment-send-btn" onClick={handleAddComment} disabled={!newComment.trim()}>
-                    <Send size={14} />
+
+              {/* Members */}
+              <div className="top-bar-field" ref={memberPickerRef}>
+                <span className="top-bar-label">Members</span>
+                <div className="member-avatars">
+                  {memberIds.map((uid) => {
+                    const u = users.find((x) => x.id === uid);
+                    if (!u) return null;
+                    return (
+                      <div
+                        key={uid}
+                        className="member-bubble"
+                        style={{ backgroundColor: u.avatar_color }}
+                        title={u.full_name}
+                      >
+                        {u.full_name[0].toUpperCase()}
+                      </div>
+                    );
+                  })}
+                  <button
+                    className="member-add-btn"
+                    onClick={() => setShowMemberPicker((v) => !v)}
+                    title="Add member"
+                  >
+                    <Plus size={14} />
                   </button>
                 </div>
+                {showMemberPicker && (
+                  <div className="member-picker-dropdown">
+                    <div className="member-picker-search">
+                      <Search size={13} />
+                      <input
+                        autoFocus
+                        placeholder="Search members…"
+                        value={memberSearch}
+                        onChange={(e) => setMemberSearch(e.target.value)}
+                      />
+                    </div>
+                    <div className="member-picker-list">
+                      {filteredUsers.map((u) => (
+                        <button
+                          key={u.id}
+                          className={`member-picker-item${memberIds.includes(u.id) ? ' active' : ''}`}
+                          onClick={() => toggleMember(u.id)}
+                        >
+                          <div className="member-bubble sm" style={{ backgroundColor: u.avatar_color }}>
+                            {u.full_name[0].toUpperCase()}
+                          </div>
+                          <span>{u.full_name}</span>
+                          <span className="member-picker-username">@{u.username}</span>
+                          {memberIds.includes(u.id) && <Check size={13} className="member-check" />}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* Attachments add */}
+              <div className="top-bar-field">
+                <span className="top-bar-label">Attach</span>
+                <button
+                  className="top-bar-icon-btn"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={uploading}
+                  title="Add attachment"
+                >
+                  <Paperclip size={14} />
+                  {uploading ? '…' : ''}
+                </button>
+                <input ref={fileInputRef} type="file" style={{ display: 'none' }} onChange={handleFileUpload} />
               </div>
             </div>
-          </div>
 
-          {/* Right sidebar */}
-          <div className="modal-sidebar">
-            {/* Labels */}
-            <div className="sidebar-section">
-              <div className="sidebar-section-header">
-                <span className="field-label">Labels</span>
-                <button className="sidebar-add-btn" onClick={() => setShowLabelPicker((v) => !v)}>
-                  {showLabelPicker ? 'Done' : '+ New'}
+            {/* ── Labels row ── */}
+            <div className="labels-row-wrap" ref={labelDropdownRef}>
+              <div className="labels-row">
+                <Tag size={13} className="labels-row-icon" />
+                {activeLabels.map((label) => (
+                  <span
+                    key={label.id}
+                    className="label-pill"
+                    style={{ backgroundColor: label.color, color: getLabelTextColor(label.color) }}
+                  >
+                    {label.name || <em style={{ opacity: 0.7 }}>Unnamed</em>}
+                  </span>
+                ))}
+                <button
+                  className="label-pill-add"
+                  onClick={() => { setShowLabelDropdown((v) => !v); setShowCreateLabel(false); setEditingLabel(null); }}
+                  title="Edit labels"
+                >
+                  <Plus size={13} />
                 </button>
               </div>
 
-              {/* Existing board labels */}
-              <div className="label-list">
-                {allLabels.map((label) => (
-                  <div key={label.id} className="label-row">
+              {/* Label list dropdown */}
+              {showLabelDropdown && (
+                <div className="label-dropdown">
+                  <div className="label-dropdown-list">
+                    {allLabels.map((label) => {
+                      const on = cardLabelIds.includes(label.id);
+                      return (
+                        <div key={label.id} className="label-dropdown-row">
+                          <button
+                            className={`label-dropdown-toggle${on ? ' active' : ''}`}
+                            onClick={() => toggleCardLabel(label.id)}
+                          >
+                            <span
+                              className="label-pill sm"
+                              style={{ backgroundColor: label.color, color: getLabelTextColor(label.color) }}
+                            >
+                              {label.name || <em style={{ opacity: 0.7 }}>Unnamed</em>}
+                            </span>
+                            {on && <Check size={13} className="label-dropdown-check" />}
+                          </button>
+                          <button className="label-edit-btn" title="Edit" onClick={() => {
+                            setEditingLabel(label); setPickerColor(label.color); setPickerName(label.name);
+                            setShowCreateLabel(true);
+                          }}>
+                            <Pencil size={11} />
+                          </button>
+                          <button className="label-edit-btn danger" title="Delete" onClick={() => handleDeleteLabel(label.id)}>
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="label-dropdown-footer">
                     <button
-                      className={`label-toggle${cardLabelIds.includes(label.id) ? ' active' : ''}`}
-                      style={{ '--label-color': label.color } as React.CSSProperties}
-                      onClick={() => toggleCardLabel(label.id)}
+                      className="label-dropdown-new"
+                      onClick={() => { setEditingLabel(null); setPickerColor(LABEL_COLORS[0]); setPickerName(''); setShowCreateLabel((v) => !v); }}
                     >
-                      {cardLabelIds.includes(label.id) && <Check size={12} className="label-check" />}
-                      <span className="label-swatch" style={{ backgroundColor: label.color }} />
-                      <span className="label-name">{label.name || <em>Unnamed</em>}</span>
-                    </button>
-                    <button className="label-edit-btn" onClick={() => { setEditingLabel(label); setPickerColor(label.color); setPickerName(label.name); setShowLabelPicker(true); }}>
-                      <Pencil size={11} />
-                    </button>
-                    <button className="label-edit-btn danger" onClick={() => handleDeleteLabel(label.id)}>
-                      <Trash2 size={11} />
+                      <Plus size={13} /> Add new label
                     </button>
                   </div>
-                ))}
-              </div>
+                </div>
+              )}
 
-              {/* Label picker */}
-              {showLabelPicker && (
-                <div className="label-picker">
-                  <p className="picker-hint">{editingLabel ? 'Edit label' : 'Create label'}</p>
+              {/* Label create / edit panel — floats to the right of the dropdown */}
+              {showLabelDropdown && showCreateLabel && (
+                <div className="label-create-panel">
+                  <div className="label-create-panel-header">
+                    <span className="picker-hint">{editingLabel ? 'Edit label' : 'New label'}</span>
+                    <button className="label-panel-close" onClick={() => { setShowCreateLabel(false); setEditingLabel(null); setPickerName(''); }}>
+                      <X size={13} />
+                    </button>
+                  </div>
                   <div className="color-grid">
                     {LABEL_COLORS.map((c) => (
                       <button
@@ -319,55 +458,164 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
                       />
                     ))}
                   </div>
+                  <div className="label-preview-row">
+                    <span
+                      className="label-pill"
+                      style={{ backgroundColor: pickerColor, color: getLabelTextColor(pickerColor) }}
+                    >
+                      {pickerName || 'Preview'}
+                    </span>
+                  </div>
                   <input
+                    autoFocus
                     className="modal-input"
                     placeholder="Label name (optional)"
                     value={pickerName}
                     onChange={(e) => setPickerName(e.target.value)}
+                    onKeyDown={(e) => { if (e.key === 'Enter') editingLabel ? handleUpdateLabel() : handleCreateLabel(); if (e.key === 'Escape') { setShowCreateLabel(false); setEditingLabel(null); } }}
                   />
                   <div className="picker-actions">
                     {editingLabel ? (
                       <>
                         <button className="btn-primary btn-sm" onClick={handleUpdateLabel}>Update</button>
-                        <button className="btn-ghost btn-sm" onClick={() => { setEditingLabel(null); setPickerName(''); }}>Cancel</button>
+                        <button className="btn-ghost btn-sm" onClick={() => { setEditingLabel(null); setPickerName(''); setShowCreateLabel(false); }}>Cancel</button>
                       </>
                     ) : (
-                      <button className="btn-primary btn-sm" onClick={handleCreateLabelFixed}>Create label</button>
+                      <button className="btn-primary btn-sm" onClick={handleCreateLabel}>Create</button>
                     )}
                   </div>
                 </div>
               )}
             </div>
 
-            {/* Members */}
-            <div className="sidebar-section">
-              <span className="field-label">Members</span>
-              <div className="member-list">
-                {users.map((u) => (
-                  <button
-                    key={u.id}
-                    className={`member-row${memberIds.includes(u.id) ? ' active' : ''}`}
-                    onClick={() => toggleMember(u.id)}
-                  >
-                    <div className="member-avatar" style={{ backgroundColor: u.avatar_color }}>
-                      {u.full_name[0].toUpperCase()}
+            {/* ── Attachments list ── */}
+            {attachments.length > 0 && (
+              <div className="attachment-list">
+                {attachments.map((a) => (
+                  <div key={a.id} className="attachment-item">
+                    <Paperclip size={13} className="attachment-icon" />
+                    <div className="attachment-info">
+                      <span className="attachment-name">{a.filename}</span>
+                      <span className="attachment-meta">{formatBytes(a.file_size)} · {format(parseISO(a.created_at), 'MMM d')}</span>
                     </div>
-                    <span className="member-name">{u.full_name}</span>
-                    {memberIds.includes(u.id) && <Check size={14} className="member-check" />}
-                  </button>
+                    <div className="attachment-actions">
+                      <a href={`http://localhost:8000/api/attachments/${a.id}/download`} className="attachment-btn" title="Download" target="_blank" rel="noreferrer">
+                        <Download size={13} />
+                      </a>
+                      <button className="attachment-btn danger" title="Delete" onClick={() => handleDeleteAttachment(a.id)}>
+                        <Trash2 size={13} />
+                      </button>
+                    </div>
+                  </div>
                 ))}
+              </div>
+            )}
+
+            {/* ── Description (bottom) ── */}
+            <div className="modal-field desc-field">
+              <label className="field-label">Description</label>
+              <textarea
+                className="modal-textarea"
+                rows={8}
+                placeholder="Add a description…"
+                value={desc}
+                onChange={(e) => setDesc(e.target.value)}
+              />
+            </div>
+          </div>
+
+          {/* ── Resize handle ── */}
+          <div
+            className="modal-resize-handle"
+            onMouseDown={handleResizeMouseDown}
+            title="Drag to resize"
+          />
+
+          {/* ── RIGHT: comments panel ── */}
+          <div className="modal-comments-panel" style={{ width: commentWidth, minWidth: commentWidth }}>
+            <div className="comments-panel-header">
+              <MessageSquare size={15} />
+              <span>Comments</span>
+              <span className="comments-count">{comments.length}</span>
+            </div>
+
+            <div className="comments-list">
+              {comments.map((c) => (
+                <div key={c.id} className="comment-item">
+                  <div className="comment-avatar" style={{ backgroundColor: c.author.avatar_color }}>
+                    {c.author.full_name[0].toUpperCase()}
+                  </div>
+                  <div className="comment-body">
+                    <div className="comment-meta">
+                      <span className="comment-author">{c.author.full_name}</span>
+                      <span className="comment-time">{format(parseISO(c.created_at), 'MMM d, h:mm a')}</span>
+                      {me?.id === c.author_id && (
+                        <div className="comment-actions">
+                          <button className="comment-action-btn" onClick={() => { setEditingCid(c.id); setEditContent(c.content); }}>
+                            <Pencil size={12} />
+                          </button>
+                          <button className="comment-action-btn danger" onClick={() => handleDeleteComment(c.id)}>
+                            <Trash2 size={12} />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                    {editingCid === c.id ? (
+                      <div className="comment-edit">
+                        <textarea
+                          className="comment-textarea"
+                          value={editContent}
+                          autoFocus
+                          onChange={(e) => setEditContent(e.target.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleEditComment(c.id); }
+                            if (e.key === 'Escape') setEditingCid(null);
+                          }}
+                        />
+                        <div className="comment-edit-actions">
+                          <button className="btn-primary btn-xs" onClick={() => handleEditComment(c.id)}>Save</button>
+                          <button className="btn-ghost btn-xs" onClick={() => setEditingCid(null)}>Cancel</button>
+                        </div>
+                      </div>
+                    ) : (
+                      <p className="comment-content">{c.content}</p>
+                    )}
+                  </div>
+                </div>
+              ))}
+              <div ref={commentsEndRef} />
+            </div>
+
+            <div className="comment-compose">
+              <div className="comment-avatar" style={{ backgroundColor: me?.avatar_color ?? '#7c3aed' }}>
+                {me?.full_name[0].toUpperCase() ?? '?'}
+              </div>
+              <div className="comment-input-wrap">
+                <textarea
+                  className="comment-textarea"
+                  placeholder="Write a comment…"
+                  rows={2}
+                  value={newComment}
+                  onChange={(e) => setNewComment(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAddComment(); }
+                  }}
+                />
+                <button className="comment-send-btn" onClick={handleAddComment} disabled={!newComment.trim()}>
+                  <Send size={14} />
+                </button>
               </div>
             </div>
           </div>
         </div>
 
-        {/* Footer */}
+        {/* ── Footer ── */}
         <div className="modal-footer">
           <button className="btn-danger btn-sm" onClick={handleDelete}>
             <Trash2 size={14} /> Delete card
           </button>
           <button className="btn-primary btn-sm" onClick={handleSave} disabled={saving}>
-            {saving ? 'Saving...' : 'Save changes'}
+            {saving ? 'Saving…' : 'Save changes'}
           </button>
         </div>
       </div>

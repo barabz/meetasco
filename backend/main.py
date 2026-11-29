@@ -1,10 +1,15 @@
-from fastapi import FastAPI, Depends, HTTPException, status
+from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from typing import List
+import os, uuid
 
 import models, schemas, auth
 from database import engine, get_db
+
+UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "uploads")
+os.makedirs(UPLOAD_DIR, exist_ok=True)
 
 models.Base.metadata.create_all(bind=engine)
 
@@ -59,6 +64,33 @@ def me(current_user: models.User = Depends(auth.get_current_user)):
 @app.get("/api/users", response_model=List[schemas.UserOut])
 def list_users(db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
     return db.query(models.User).all()
+
+
+@app.get("/api/users/{user_id}/cards", response_model=List[schemas.CardOut])
+def get_user_cards(user_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
+    if not db.query(models.User).filter(models.User.id == user_id).first():
+        raise HTTPException(status_code=404, detail="User not found")
+    return (
+        db.query(models.Card)
+        .join(models.card_members, models.card_members.c.card_id == models.Card.id)
+        .filter(models.card_members.c.user_id == user_id)
+        .all()
+    )
+
+
+@app.get("/api/boards/{board_id}/members", response_model=List[schemas.UserOut])
+def get_board_members(board_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
+    if not db.query(models.Board).filter(models.Board.id == board_id).first():
+        raise HTTPException(status_code=404, detail="Board not found")
+    return (
+        db.query(models.User)
+        .join(models.card_members, models.card_members.c.user_id == models.User.id)
+        .join(models.Card, models.Card.id == models.card_members.c.card_id)
+        .join(models.List, models.List.id == models.Card.list_id)
+        .filter(models.List.board_id == board_id)
+        .distinct()
+        .all()
+    )
 
 
 # ── Deadlines (calendar) ─────────────────────────────────────────────────────
@@ -347,4 +379,65 @@ def delete_comment(comment_id: int, db: Session = Depends(get_db), current_user:
     if comment.author_id != current_user.id:
         raise HTTPException(403)
     db.delete(comment)
+    db.commit()
+
+
+# ── Attachments ───────────────────────────────────────────────────────────────
+@app.get("/api/cards/{card_id}/attachments", response_model=List[schemas.AttachmentOut])
+def list_attachments(card_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
+    return db.query(models.Attachment).filter(models.Attachment.card_id == card_id).all()
+
+
+@app.post("/api/cards/{card_id}/attachments", response_model=schemas.AttachmentOut)
+async def upload_attachment(
+    card_id: int,
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(auth.get_current_user),
+):
+    card = db.query(models.Card).filter(models.Card.id == card_id).first()
+    if not card:
+        raise HTTPException(404)
+    ext = os.path.splitext(file.filename or "")[1]
+    stored_name = f"{uuid.uuid4().hex}{ext}"
+    path = os.path.join(UPLOAD_DIR, stored_name)
+    contents = await file.read()
+    with open(path, "wb") as f:
+        f.write(contents)
+    attachment = models.Attachment(
+        filename=file.filename or stored_name,
+        stored_name=stored_name,
+        file_size=len(contents),
+        content_type=file.content_type or "application/octet-stream",
+        card_id=card_id,
+        uploader_id=current_user.id,
+    )
+    db.add(attachment)
+    db.commit()
+    db.refresh(attachment)
+    return attachment
+
+
+@app.get("/api/attachments/{attachment_id}/download")
+def download_attachment(attachment_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
+    attachment = db.query(models.Attachment).filter(models.Attachment.id == attachment_id).first()
+    if not attachment:
+        raise HTTPException(404)
+    path = os.path.join(UPLOAD_DIR, attachment.stored_name)
+    if not os.path.exists(path):
+        raise HTTPException(404, "File not found on disk")
+    return FileResponse(path, filename=attachment.filename, media_type=attachment.content_type)
+
+
+@app.delete("/api/attachments/{attachment_id}", status_code=204)
+def delete_attachment(attachment_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    attachment = db.query(models.Attachment).filter(models.Attachment.id == attachment_id).first()
+    if not attachment:
+        raise HTTPException(404)
+    if attachment.uploader_id != current_user.id:
+        raise HTTPException(403)
+    path = os.path.join(UPLOAD_DIR, attachment.stored_name)
+    if os.path.exists(path):
+        os.remove(path)
+    db.delete(attachment)
     db.commit()

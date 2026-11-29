@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
-import { useParams, useNavigate } from 'react-router-dom';
-import { ChevronLeft } from 'lucide-react';
+import { useParams, useNavigate, Link } from 'react-router-dom';
+import { ChevronLeft, Users } from 'lucide-react';
 import type { Board, Card, User } from '../types';
 import api from '../api/client';
 import Layout from '../components/Layout';
@@ -74,6 +74,9 @@ export default function BoardDetailPage() {
           <div className="board-page-title-row">
             <div className="board-dot" style={{ background: board.color }} />
             <h1 className="board-page-title">{board.title}</h1>
+            <Link to={`/members?board=${board.id}`} className="board-members-link">
+              <Users size={15} /> Members
+            </Link>
           </div>
           {board.description && <p className="board-page-desc">{board.description}</p>}
         </div>
