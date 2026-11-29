@@ -13,6 +13,7 @@ interface Props {
   onClose: () => void;
   onUpdated: (card: Card) => void;
   onDeleted: (cardId: number) => void;
+  onLabelsChanged?: (labels: Label[]) => void;
 }
 
 const LABEL_COLORS = [
@@ -50,7 +51,7 @@ function parseDeadline(dl: string | null) {
   return { date: d, time: t };
 }
 
-export default function CardModal({ card, lists, users, boardLabels, onClose, onUpdated, onDeleted }: Props) {
+export default function CardModal({ card, lists, users, boardLabels, onClose, onUpdated, onDeleted, onLabelsChanged }: Props) {
   const { user: me } = useAuth();
   const [title, setTitle]         = useState(card.title);
   const [desc, setDesc]           = useState(card.description);
@@ -172,7 +173,11 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
   const handleCreateLabel = async () => {
     if (!boardId) return;
     const { data } = await api.post(`/api/boards/${boardId}/labels`, { color: pickerColor, name: pickerName });
-    setAllLabels((prev) => [...prev, data]);
+    setAllLabels((prev) => {
+      const next = [...prev, data];
+      onLabelsChanged?.(next);
+      return next;
+    });
     setPickerName('');
     setShowCreateLabel(false);
   };
@@ -180,13 +185,21 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
   const handleUpdateLabel = async () => {
     if (!editingLabel) return;
     const { data } = await api.put(`/api/labels/${editingLabel.id}`, { color: pickerColor, name: pickerName });
-    setAllLabels((prev) => prev.map((l) => (l.id === editingLabel.id ? data : l)));
+    setAllLabels((prev) => {
+      const next = prev.map((l) => (l.id === editingLabel.id ? data : l));
+      onLabelsChanged?.(next);
+      return next;
+    });
     setEditingLabel(null); setPickerName(''); setShowCreateLabel(false);
   };
 
   const handleDeleteLabel = async (labelId: number) => {
     await api.delete(`/api/labels/${labelId}`);
-    setAllLabels((prev) => prev.filter((l) => l.id !== labelId));
+    setAllLabels((prev) => {
+      const next = prev.filter((l) => l.id !== labelId);
+      onLabelsChanged?.(next);
+      return next;
+    });
     setCardLabelIds((prev) => prev.filter((id) => id !== labelId));
   };
 

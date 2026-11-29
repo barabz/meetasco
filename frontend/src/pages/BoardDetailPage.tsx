@@ -1,12 +1,22 @@
 import { useState, useEffect } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ChevronLeft, Users } from 'lucide-react';
+import { ChevronLeft, Users, Link2, X, Copy, Check, Plus, Trash2 } from 'lucide-react';
 import type { Board, Card, User } from '../types';
 import api from '../api/client';
 import Layout from '../components/Layout';
 import KanbanBoard from '../components/KanbanBoard';
 import CardModal from '../components/CardModal';
 import { trackBoardView } from './HomePage';
+
+interface BoardInvite {
+  id: number;
+  token: string;
+  max_uses: number | null;
+  uses_count: number;
+  expires_at: string | null;
+  is_active: boolean;
+  created_at: string;
+}
 
 export default function BoardDetailPage() {
   const { id } = useParams<{ id: string }>();
@@ -15,6 +25,9 @@ export default function BoardDetailPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
+  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [invites, setInvites] = useState<BoardInvite[]>([]);
+  const [copiedToken, setCopiedToken] = useState<string | null>(null);
 
   useEffect(() => {
     Promise.all([
@@ -44,6 +57,29 @@ export default function BoardDetailPage() {
       };
     });
     setSelectedCard(updated);
+  };
+
+  const openInviteModal = async () => {
+    setShowInviteModal(true);
+    const r = await api.get(`/api/boards/${id}/invites`);
+    setInvites(r.data);
+  };
+
+  const createInvite = async () => {
+    const r = await api.post(`/api/boards/${id}/invites`, {});
+    setInvites((prev) => [...prev, r.data]);
+  };
+
+  const revokeInvite = async (inviteId: number) => {
+    await api.delete(`/api/boards/${id}/invites/${inviteId}`);
+    setInvites((prev) => prev.map((inv) => inv.id === inviteId ? { ...inv, is_active: false } : inv));
+  };
+
+  const copyInviteLink = (token: string) => {
+    const url = `${window.location.origin}/invite/${token}`;
+    navigator.clipboard.writeText(url);
+    setCopiedToken(token);
+    setTimeout(() => setCopiedToken(null), 2000);
   };
 
   const handleCardDeleted = (cardId: number) => {
@@ -77,6 +113,9 @@ export default function BoardDetailPage() {
             <Link to={`/members?board=${board.id}`} className="board-members-link">
               <Users size={15} /> Members
             </Link>
+            <button className="board-members-link" onClick={openInviteModal}>
+              <Link2 size={15} /> Invite
+            </button>
           </div>
           {board.description && <p className="board-page-desc">{board.description}</p>}
         </div>
@@ -97,7 +136,64 @@ export default function BoardDetailPage() {
           onClose={() => setSelectedCard(null)}
           onUpdated={handleCardUpdated}
           onDeleted={handleCardDeleted}
+          onLabelsChanged={(labels) => setBoard((b) => b ? { ...b, labels } : b)}
         />
+      )}
+
+      {showInviteModal && (
+        <div className="modal-overlay" onClick={() => setShowInviteModal(false)}>
+          <div className="modal-box invite-modal" onClick={(e) => e.stopPropagation()}>
+            <div className="modal-header">
+              <h2 className="modal-title">Invite links</h2>
+              <button className="btn-ghost btn-icon" onClick={() => setShowInviteModal(false)}>
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="invite-modal-body">
+              {invites.length === 0 && (
+                <p className="invite-empty">No invite links yet. Create one to share access to this board.</p>
+              )}
+              {invites.map((inv) => (
+                <div key={inv.id} className={`invite-row${!inv.is_active ? ' invite-row--revoked' : ''}`}>
+                  <div className="invite-row-info">
+                    <code className="invite-token">{`${window.location.origin}/invite/${inv.token}`}</code>
+                    <span className="invite-row-meta">
+                      {inv.max_uses !== null ? `${inv.uses_count}/${inv.max_uses} uses` : `${inv.uses_count} uses`}
+                      {!inv.is_active && ' · revoked'}
+                    </span>
+                  </div>
+                  <div className="invite-row-actions">
+                    {inv.is_active && (
+                      <>
+                        <button
+                          className="btn-ghost btn-icon btn-sm"
+                          onClick={() => copyInviteLink(inv.token)}
+                          title="Copy link"
+                        >
+                          {copiedToken === inv.token ? <Check size={14} /> : <Copy size={14} />}
+                        </button>
+                        <button
+                          className="btn-ghost btn-icon btn-sm btn-danger"
+                          onClick={() => revokeInvite(inv.id)}
+                          title="Revoke"
+                        >
+                          <Trash2 size={14} />
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+
+            <div className="invite-modal-footer">
+              <button className="btn-primary btn-sm" onClick={createInvite}>
+                <Plus size={14} /> New invite link
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </Layout>
   );
