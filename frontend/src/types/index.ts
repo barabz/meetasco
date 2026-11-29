@@ -59,6 +59,17 @@ export interface Board {
   created_at: string;
 }
 
+export interface Attachment {
+  id: number;
+  filename: string;
+  file_size: number;
+  content_type: string;
+  card_id: number;
+  uploader_id: number;
+  uploader: User;
+  created_at: string;
+}
+
 export interface BoardSummary {
   id: number;
   title: string;

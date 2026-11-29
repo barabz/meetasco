@@ -67,6 +67,7 @@ class Card(Base):
     labels = relationship("Label", secondary=card_labels, back_populates="cards", lazy="selectin")
     members = relationship("User", secondary=card_members, lazy="selectin")
     comments = relationship("Comment", back_populates="card", order_by="Comment.created_at", cascade="all, delete-orphan")
+    attachments = relationship("Attachment", back_populates="card", order_by="Attachment.created_at", cascade="all, delete-orphan")
 
 
 class Label(Base):
@@ -89,3 +90,17 @@ class Comment(Base):
     updated_at = Column(DateTime, default=datetime.utcnow, onupdate=datetime.utcnow)
     card = relationship("Card", back_populates="comments")
     author = relationship("User")
+
+
+class Attachment(Base):
+    __tablename__ = "attachments"
+    id = Column(Integer, primary_key=True, index=True)
+    filename = Column(String(255), nullable=False)
+    stored_name = Column(String(255), nullable=False)
+    file_size = Column(Integer, nullable=False)
+    content_type = Column(String(100), nullable=False)
+    card_id = Column(Integer, ForeignKey("cards.id"), nullable=False)
+    uploader_id = Column(Integer, ForeignKey("users.id"), nullable=False)
+    created_at = Column(DateTime, default=datetime.utcnow)
+    card = relationship("Card", back_populates="attachments")
+    uploader = relationship("User")

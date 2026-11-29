@@ -51,6 +51,19 @@ class LabelOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+# ── Attachment ───────────────────────────────────────────────────────────────
+class AttachmentOut(BaseModel):
+    id: int
+    filename: str
+    file_size: int
+    content_type: str
+    card_id: int
+    uploader_id: int
+    uploader: UserOut
+    created_at: datetime
+    model_config = {"from_attributes": True}
+
+
 # ── Comment ───────────────────────────────────────────────────────────────────
 class CommentCreate(BaseModel):
     content: str
