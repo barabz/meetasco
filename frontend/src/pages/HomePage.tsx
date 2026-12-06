@@ -6,7 +6,7 @@ import type { BoardSummary } from '../types';
 import { useAuth } from '../context/AuthContext';
 import Layout from '../components/Layout';
 
-const COLORS = ['#7c3aed', '#2563eb', '#059669', '#d97706', '#dc2626', '#0891b2'];
+const COLORS = ['#D97757', '#C46644', '#7B8C60', '#5A90A8', '#B85040', '#CBCADB'];
 const RECENT_KEY = 'taskboard_recent';
 const MAX_RECENT = 6;
 
@@ -22,20 +22,24 @@ export function trackBoardView(id: number, title: string, color: string) {
   } catch {}
 }
 
+function BoardCard({ board, onNavigate }: { board: BoardSummary; onNavigate: (id: number) => void }) {
+  return (
+    <div className="board-card" onClick={() => onNavigate(board.id)}>
+      <div className="board-card-accent" style={{ background: board.color }} />
+      <div className="board-card-body">
+        <h3 className="board-card-title">{board.title}</h3>
+        {board.description && <p className="board-card-desc">{board.description}</p>}
+        <span className="board-card-date">{new Date(board.created_at).toLocaleDateString()}</span>
+      </div>
+    </div>
+  );
+}
+
 function BoardGrid({ boards, onNavigate }: { boards: BoardSummary[]; onNavigate: (id: number) => void }) {
   return (
     <div className="boards-grid">
       {boards.map((board) => (
-        <div key={board.id} className="board-card" onClick={() => onNavigate(board.id)}>
-          <div className="board-card-accent" style={{ background: board.color }} />
-          <div className="board-card-body">
-            <h3 className="board-card-title">{board.title}</h3>
-            {board.description && <p className="board-card-desc">{board.description}</p>}
-            <div className="board-card-meta">
-              <span className="board-card-date">{new Date(board.created_at).toLocaleDateString()}</span>
-            </div>
-          </div>
-        </div>
+        <BoardCard key={board.id} board={board} onNavigate={onNavigate} />
       ))}
     </div>
   );
@@ -47,7 +51,7 @@ export default function HomePage() {
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({ title: '', description: '', color: '#7c3aed' });
+  const [form, setForm] = useState({ title: '', description: '', color: '#D97757' });
   const [creating, setCreating] = useState(false);
   const [recentIds, setRecentIds] = useState<number[]>([]);
 
@@ -61,9 +65,10 @@ export default function HomePage() {
     setCreating(true);
     try {
       const { data } = await api.post('/api/boards', form);
+      await api.post(`/api/boards/${data.id}/invites`, {}).catch(() => {});
       setBoards((b) => [...b, data]);
       setShowCreate(false);
-      setForm({ title: '', description: '', color: '#7c3aed' });
+      setForm({ title: '', description: '', color: '#D97757' });
       navigate(`/boards/${data.id}`);
     } finally {
       setCreating(false);
@@ -136,10 +141,9 @@ export default function HomePage() {
               </div>
             )}
 
-            {loading
-              ? <div className="loading-state">Loading…</div>
-              : <BoardGrid boards={boards} onNavigate={handleNavigate} />
-            }
+            {!loading && boards.map((board) => (
+              <BoardCard key={board.id} board={board} onNavigate={handleNavigate} />
+            ))}
           </div>
         </section>
 

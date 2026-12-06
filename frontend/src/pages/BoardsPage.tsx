@@ -6,7 +6,7 @@ import type { BoardSummary } from '../types';
 import Header from '../components/Header';
 import { useAuth } from '../context/AuthContext';
 
-const COLORS = ['#7c3aed', '#2563eb', '#059669', '#d97706', '#dc2626', '#0891b2'];
+const COLORS = ['#D97757', '#C46644', '#7B8C60', '#5A90A8', '#B85040', '#CBCADB'];
 
 export default function BoardsPage() {
   const { user } = useAuth();
@@ -14,7 +14,7 @@ export default function BoardsPage() {
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [loading, setLoading] = useState(true);
   const [showCreate, setShowCreate] = useState(false);
-  const [form, setForm] = useState({ title: '', description: '', color: '#7c3aed' });
+  const [form, setForm] = useState({ title: '', description: '', color: '#D97757' });
   const [creating, setCreating] = useState(false);
 
   useEffect(() => {
@@ -26,9 +26,10 @@ export default function BoardsPage() {
     setCreating(true);
     try {
       const { data } = await api.post('/api/boards', form);
+      await api.post(`/api/boards/${data.id}/invites`, {}).catch(() => {});
       setBoards((b) => [...b, data]);
       setShowCreate(false);
-      setForm({ title: '', description: '', color: '#7c3aed' });
+      setForm({ title: '', description: '', color: '#D97757' });
       navigate(`/boards/${data.id}`);
     } finally {
       setCreating(false);

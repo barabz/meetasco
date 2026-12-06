@@ -1,5 +1,6 @@
-import { createContext, useContext, useState, type ReactNode } from 'react';
+import { createContext, useContext, useEffect, useState, type ReactNode } from 'react';
 import type { User } from '../types';
+import api from '../api/client';
 
 interface AuthContextType {
   token: string | null;
@@ -33,6 +34,19 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setToken(null);
     setUser(null);
   };
+
+  // The cached user can be stale (e.g. an admin granted a flag), so refresh it on load.
+  useEffect(() => {
+    if (!token) return;
+    api.get('/api/auth/me')
+      .then(({ data }) => {
+        localStorage.setItem('taskboard_user', JSON.stringify(data));
+        setUser(data);
+      })
+      .catch((err) => {
+        if (err?.response?.status === 401 || err?.response?.status === 403) logout();
+      });
+  }, [token]);
 
   return (
     <AuthContext.Provider value={{ token, user, login, logout, isAuthenticated: !!token }}>

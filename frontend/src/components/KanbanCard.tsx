@@ -6,16 +6,22 @@ interface Props {
   card: Card;
   onClick: () => void;
   onDragStart: (e: React.DragEvent, cardId: number, fromListId: number) => void;
+  onDragEnd: () => void;
+  isDragging?: boolean;
 }
 
-export default function KanbanCard({ card, onClick, onDragStart }: Props) {
+export default function KanbanCard({ card, onClick, onDragStart, onDragEnd, isDragging }: Props) {
   return (
     <div
-      className="kanban-card"
+      className={`kanban-card${isDragging ? ' is-dragging' : ''}`}
       draggable
       onDragStart={(e) => {
         e.stopPropagation();
         onDragStart(e, card.id, card.list_id);
+      }}
+      onDragEnd={(e) => {
+        e.stopPropagation();
+        onDragEnd();
       }}
       onClick={onClick}
     >
@@ -49,7 +55,7 @@ export default function KanbanCard({ card, onClick, onDragStart }: Props) {
 
         <div className="card-footer">
           <div className="card-footer-left">
-            {card.deadline && <DeadlineBadge deadline={card.deadline} isCompleted={card.is_completed} />}
+            {card.deadline && <DeadlineBadge deadline={card.deadline} completed={card.is_completed} />}
           </div>
           <div className="card-footer-right">
             {card.members.length > 0 && (

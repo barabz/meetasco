@@ -12,6 +12,7 @@ interface InviteInfo {
   uses_count: number;
   max_uses: number | null;
   expires_at: string | null;
+  board_full?: boolean;
 }
 
 export default function InvitePage() {
@@ -71,7 +72,8 @@ export default function InvitePage() {
 
   const expired = info.expires_at ? new Date(info.expires_at) < new Date() : false;
   const maxed = info.max_uses !== null && info.uses_count >= info.max_uses;
-  const invalid = !info.is_active || expired || maxed;
+  const full = !!info.board_full;
+  const invalid = !info.is_active || expired || maxed || full;
 
   return (
     <div className="invite-page">
@@ -86,6 +88,7 @@ export default function InvitePage() {
               <AlertCircle size={14} />
               {!info.is_active ? 'This invite has been revoked' :
                expired ? 'This invite has expired' :
+               full ? 'This board has reached its collaborator limit' :
                'This invite has reached its maximum uses'}
             </div>
             <button className="btn-ghost" onClick={() => navigate('/')}>Go home</button>

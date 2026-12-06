@@ -20,7 +20,8 @@ try:
     admin = models.User(username="admin", email="admin@taskboard.dev", full_name="Admin User", hashed_password=hash_password("admin123"), avatar_color="#7c3aed")
     john  = models.User(username="john",  email="john@taskboard.dev",  full_name="John Smith",  hashed_password=hash_password("john123"),  avatar_color="#2563eb")
     jane  = models.User(username="jane",  email="jane@taskboard.dev",  full_name="Jane Doe",    hashed_password=hash_password("jane123"),  avatar_color="#059669")
-    db.add_all([admin, john, jane])
+    sysadmin = models.User(username="sysadmin", email="sysadmin@taskboard.dev", full_name="System Admin", hashed_password=hash_password("sysadmin123"), avatar_color="#141413", is_admin=True, unlimited_invites=True)
+    db.add_all([admin, john, jane, sysadmin])
     db.commit()
     print("Users seeded")
 

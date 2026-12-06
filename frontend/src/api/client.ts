@@ -11,7 +11,8 @@ api.interceptors.request.use((config) => {
 api.interceptors.response.use(
   (res) => res,
   (err) => {
-    if (err.response?.status === 401) {
+    const isAuthRequest = /\/api\/auth\/(login|register)$/.test(err.config?.url ?? '');
+    if (err.response?.status === 401 && !isAuthRequest) {
       localStorage.removeItem('taskboard_token');
       localStorage.removeItem('taskboard_user');
       window.location.href = '/login';
