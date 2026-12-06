@@ -7,7 +7,8 @@ from jose import JWTError, jwt
 import os, uuid, secrets, re
 from datetime import datetime, timedelta, timezone
 
-import models, schemas, auth
+import models, schemas, auth, sysutil
+from sqlalchemy.orm import object_session
 from database import engine, get_db
 from websocket_manager import manager
 
@@ -36,12 +37,17 @@ def _get_board_or_404(board_id: int, db: Session) -> models.Board:
     return board
 
 
+def _is_sysadmin(user_id: int, db: Session) -> bool:
+    u = db.get(models.User, user_id)
+    return bool(u and u.is_admin and u.is_active)
+
+
 def _assert_board_member(board_id: int, user_id: int, db: Session):
     member = db.query(models.BoardMember).filter(
         models.BoardMember.board_id == board_id,
         models.BoardMember.user_id == user_id,
     ).first()
-    if not member:
+    if not member and not _is_sysadmin(user_id, db):
         raise HTTPException(403, "Not a member of this board")
 
 
@@ -50,19 +56,23 @@ def _assert_board_admin(board_id: int, user: models.User, db: Session):
         models.BoardMember.board_id == board_id,
         models.BoardMember.user_id == user.id,
     ).first()
+    if user.is_admin:
+        return
     if not member or member.role not in ("owner", "admin"):
         raise HTTPException(403, "Admin or owner access required")
 
 
-FREE_COLLABORATOR_LIMIT = 2
-
-
 def _collaborator_limit(board: models.Board) -> Optional[int]:
-    """Cap follows the board owner: admins and users granted unlimited invites have none."""
+    """One rule for both invites and board members, following the board owner:
+    unlimited_invites (or a system admin) = no cap; otherwise the owner's custom limit,
+    otherwise the system default (20)."""
     owner = board.owner
     if owner.is_admin or owner.unlimited_invites:
         return None
-    return FREE_COLLABORATOR_LIMIT
+    if owner.collaborator_limit is not None:
+        return owner.collaborator_limit
+    db = object_session(board)
+    return int(sysutil.get_settings(db)["default_collaborator_limit"]) if db else sysutil.DEFAULT_COLLABORATOR_LIMIT
 
 
 def _collaborator_count(board: models.Board, db: Session) -> int:
@@ -81,8 +91,8 @@ def _assert_room_for_collaborator(board: models.Board, db: Session):
     if _board_is_full(board, db):
         raise HTTPException(
             403,
-            f"This board has reached its limit of {FREE_COLLABORATOR_LIMIT} collaborators. "
-            "Ask a system admin for unlimited invites.",
+            f"This board has reached its limit of {_collaborator_limit(board)} collaborators. "
+            "Ask a system admin for more room.",
         )
 
 
@@ -92,6 +102,8 @@ def _check_perm(board_id: int, user: models.User, field: str, db: Session):
         models.BoardMember.board_id == board_id,
         models.BoardMember.user_id == user.id,
     ).first()
+    if user.is_admin:
+        return
     if not member:
         raise HTTPException(403, "Not a board member")
     if member.role in ("owner", "admin"):
@@ -128,8 +140,8 @@ def _notify(db: Session, user_ids, actor, type_: str, message: str, board_id, ca
 
 def _ensure_priorities(board: models.Board, db: Session):
     if db.query(models.Priority).filter(models.Priority.board_id == board.id).count() == 0:
-        for i, (name, color) in enumerate(DEFAULT_PRIORITIES):
-            db.add(models.Priority(board_id=board.id, name=name, color=color, position=i))
+        for i, p in enumerate(sysutil.get_settings(db)["default_priorities"]):
+            db.add(models.Priority(board_id=board.id, name=p["name"], color=p["color"], position=i))
         db.commit()
         db.refresh(board)
 
@@ -163,6 +175,7 @@ async def ws_board(board_id: int, websocket: WebSocket, token: str = Query(None)
     try:
         payload = jwt.decode(token, auth.SECRET_KEY, algorithms=[auth.ALGORITHM])
         user_id = int(payload.get("sub"))
+        ws_tv = int(payload.get("tv", 0))
     except (JWTError, TypeError, ValueError):
         await websocket.close(code=4001)
         return
@@ -173,7 +186,11 @@ async def ws_board(board_id: int, websocket: WebSocket, token: str = Query(None)
             models.BoardMember.board_id == board_id,
             models.BoardMember.user_id == user_id,
         ).first()
-        if not member:
+        ws_user = db.get(models.User, user_id)
+        if not ws_user or not ws_user.is_active or (ws_user.token_version or 0) != ws_tv:
+            await websocket.close(code=4001)
+            return
+        if not member and not ws_user.is_admin:
             await websocket.close(code=4003)
             return
     finally:
@@ -190,6 +207,11 @@ async def ws_board(board_id: int, websocket: WebSocket, token: str = Query(None)
 # ── Auth ──────────────────────────────────────────────────────────────────────
 @app.post("/api/auth/register", response_model=schemas.Token)
 def register(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
+    cfg = sysutil.get_settings(db)
+    if not cfg["registration_open"]:
+        raise HTTPException(403, "Registration is currently closed. Ask a system admin for access.")
+    if len(user_in.password) < int(cfg["min_password_length"]):
+        raise HTTPException(400, f"Password must be at least {cfg['min_password_length']} characters")
     if db.query(models.User).filter(models.User.username == user_in.username).first():
         raise HTTPException(400, "Username already taken")
     if db.query(models.User).filter(models.User.email == user_in.email).first():
@@ -202,23 +224,31 @@ def register(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
         full_name=user_in.full_name,
         hashed_password=auth.hash_password(user_in.password),
         avatar_color=color,
+        last_login_at=datetime.now(timezone.utc),
     )
     db.add(user)
+    db.flush()
+    sysutil.syslog(db, user, "user.registered", "user", user.id, user.username)
     db.commit()
     db.refresh(user)
-    token = auth.create_access_token({"sub": str(user.id)})
-    return {"access_token": token, "token_type": "bearer", "user": user}
+    return {"access_token": auth.token_for(user), "token_type": "bearer", "user": user}
 
 
 @app.post("/api/auth/login", response_model=schemas.Token)
 def login(creds: schemas.UserLogin, db: Session = Depends(get_db)):
     user = db.query(models.User).filter(models.User.username == creds.username).first()
     if not user or not auth.verify_password(creds.password, user.hashed_password):
+        sysutil.syslog(db, user, "login.failed", "user", user.id if user else None, creds.username[:50])
+        db.commit()
         raise HTTPException(401, "Invalid credentials")
     if not user.is_active:
+        sysutil.syslog(db, user, "login.blocked", "user", user.id, user.username, "account suspended")
+        db.commit()
         raise HTTPException(403, "This account has been suspended. Contact a system admin.")
-    token = auth.create_access_token({"sub": str(user.id)})
-    return {"access_token": token, "token_type": "bearer", "user": user}
+    user.last_login_at = datetime.now(timezone.utc)
+    sysutil.syslog(db, user, "login", "user", user.id, user.username)
+    db.commit()
+    return {"access_token": auth.token_for(user), "token_type": "bearer", "user": user}
 
 
 @app.get("/api/auth/me", response_model=schemas.UserOut)
@@ -244,111 +274,8 @@ def get_user_cards(user_id: int, db: Session = Depends(get_db), _: models.User =
 
 
 # ── System admin ──────────────────────────────────────────────────────────────
-@app.get("/api/admin/stats", response_model=schemas.AdminStats)
-def admin_stats(db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_admin)):
-    from datetime import datetime, timezone
-    U, C = models.User, models.Card
-    boards = db.query(models.Board).all()
-    return {
-        "users":           db.query(U).count(),
-        "active_users":    db.query(U).filter(U.is_active.is_(True)).count(),
-        "suspended_users": db.query(U).filter(U.is_active.is_(False)).count(),
-        "admins":          db.query(U).filter(U.is_admin.is_(True)).count(),
-        "unlimited_users": db.query(U).filter(U.unlimited_invites.is_(True)).count(),
-        "boards":          len(boards),
-        "cards":           db.query(C).count(),
-        "completed_cards": db.query(C).filter(C.is_completed.is_(True)).count(),
-        "overdue_cards":   db.query(C).filter(C.is_completed.is_(False), C.deadline < datetime.now(timezone.utc)).count(),
-        "active_invites":  db.query(models.BoardInvite).filter(models.BoardInvite.is_active.is_(True)).count(),
-        "boards_at_limit": sum(1 for b in boards if _board_is_full(b, db)),
-    }
-
-
-def _admin_user_out(user: models.User, db: Session) -> dict:
-    owned = db.query(models.Board).filter(models.Board.owner_id == user.id).count()
-    joined = db.query(models.BoardMember).filter(
-        models.BoardMember.user_id == user.id, models.BoardMember.role != "owner"
-    ).count()
-    data = schemas.UserOut.model_validate(user).model_dump()
-    return {**data, "owned_boards": owned, "joined_boards": joined}
-
-
-@app.get("/api/admin/users", response_model=List[schemas.AdminUserOut])
-def admin_list_users(db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_admin)):
-    users = db.query(models.User).order_by(models.User.created_at).all()
-    return [_admin_user_out(u, db) for u in users]
-
-
-@app.patch("/api/admin/users/{user_id}", response_model=schemas.AdminUserOut)
-def admin_update_user(user_id: int, body: schemas.AdminUserUpdate, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
-    user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user:
-        raise HTTPException(404, "User not found")
-    changes = body.model_dump(exclude_none=True)
-    if user.id == admin.id and (changes.get("is_admin") is False or changes.get("is_active") is False):
-        raise HTTPException(400, "You can't remove your own admin access or suspend yourself")
-    for k, v in changes.items():
-        setattr(user, k, v)
-    db.commit()
-    db.refresh(user)
-    return _admin_user_out(user, db)
-
-
-@app.post("/api/admin/users/{user_id}/reset-password", status_code=204)
-def admin_reset_password(user_id: int, body: schemas.AdminPasswordReset, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_admin)):
-    user = db.query(models.User).filter(models.User.id == user_id).first()
-    if not user:
-        raise HTTPException(404, "User not found")
-    if len(body.password) < 6:
-        raise HTTPException(400, "Password must be at least 6 characters")
-    user.hashed_password = auth.hash_password(body.password)
-    db.commit()
-
-
-@app.get("/api/admin/boards", response_model=List[schemas.AdminBoardOut])
-def admin_list_boards(db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_admin)):
-    result = []
-    for b in db.query(models.Board).order_by(models.Board.created_at).all():
-        result.append({
-            "id": b.id,
-            "title": b.title,
-            "color": b.color,
-            "owner": b.owner,
-            "collaborators": _collaborator_count(b, db),
-            "collaborator_limit": _collaborator_limit(b),
-            "lists": len(b.lists),
-            "cards": sum(len(l.cards) for l in b.lists),
-            "created_at": b.created_at,
-        })
-    return result
-
-
-@app.get("/api/admin/boards/{board_id}/members", response_model=List[schemas.BoardMemberOut])
-def admin_board_members(board_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_admin)):
-    _get_board_or_404(board_id, db)
-    return db.query(models.BoardMember).filter(models.BoardMember.board_id == board_id).all()
-
-
-@app.delete("/api/admin/boards/{board_id}/members/{user_id}", status_code=204)
-async def admin_remove_board_member(board_id: int, user_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_admin)):
-    board = _get_board_or_404(board_id, db)
-    if user_id == board.owner_id:
-        raise HTTPException(400, "Cannot remove the board owner")
-    member = db.query(models.BoardMember).filter(
-        models.BoardMember.board_id == board_id, models.BoardMember.user_id == user_id
-    ).first()
-    if not member:
-        raise HTTPException(404, "Member not found")
-    db.delete(member)
-    db.commit()
-    await manager.broadcast(board_id, {"type": "member_removed", "user_id": user_id})
-
-
-@app.delete("/api/admin/boards/{board_id}", status_code=204)
-def admin_delete_board(board_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_admin)):
-    board = _get_board_or_404(board_id, db)
-    db.delete(board)
-    db.commit()
+# Admin endpoints live in the "System admin" section at the end of this file.
+# (Old ones were replaced there: stats, users, boards, members, delete.)
 
 
 # ── Deadlines (calendar) ─────────────────────────────────────────────────────
@@ -396,8 +323,8 @@ def create_board(board_in: schemas.BoardCreate, db: Session = Depends(get_db), c
     db.flush()
     membership = models.BoardMember(board_id=board.id, user_id=current_user.id, role="owner")
     db.add(membership)
-    for i, (name, color) in enumerate(DEFAULT_PRIORITIES):
-        db.add(models.Priority(board_id=board.id, name=name, color=color, position=i))
+    for i, p in enumerate(sysutil.get_settings(db)["default_priorities"]):
+        db.add(models.Priority(board_id=board.id, name=p["name"], color=p["color"], position=i))
     _log(db, board.id, current_user, "board.created", "board", board.id, board.title)
     db.commit()
     db.refresh(board)
@@ -1319,6 +1246,9 @@ async def upload_attachment(
     stored_name = f"{uuid.uuid4().hex}{ext}"
     path = os.path.join(UPLOAD_DIR, stored_name)
     contents = await file.read()
+    max_mb = int(sysutil.get_settings(db)["max_upload_mb"])
+    if len(contents) > max_mb * 1024 * 1024:
+        raise HTTPException(413, f"File is too large (limit {max_mb} MB)")
     with open(path, "wb") as f:
         f.write(contents)
     attachment = models.Attachment(
@@ -1438,3 +1368,793 @@ def read_notification(notification_id: int, db: Session = Depends(get_db), curre
     if n:
         n.is_read = True
         db.commit()
+
+
+# ══ System admin ═════════════════════════════════════════════════════════════
+# Reads use `auth.get_admin_viewer` (full admins + read-only support admins);
+# anything that changes data uses `auth.get_current_admin` (full admins only).
+import csv, io, json as _json
+from collections import Counter, defaultdict
+from fastapi import Response
+from pydantic import BaseModel, Field
+
+
+def _admin_user_out(user: models.User, db: Session) -> dict:
+    owned = db.query(models.Board).filter(models.Board.owner_id == user.id).count()
+    joined = db.query(models.BoardMember).filter(
+        models.BoardMember.user_id == user.id, models.BoardMember.role != "owner"
+    ).count()
+    if user.is_admin or user.unlimited_invites:
+        effective = None
+    elif user.collaborator_limit is not None:
+        effective = user.collaborator_limit
+    else:
+        effective = int(sysutil.get_settings(db)["default_collaborator_limit"])
+    data = schemas.UserOut.model_validate(user).model_dump()
+    return {**data, "owned_boards": owned, "joined_boards": joined,
+            "effective_limit": effective, "last_login_at": user.last_login_at}
+
+
+def _admin_board_row(b: models.Board, db: Session) -> dict:
+    return {
+        "id": b.id, "title": b.title, "color": b.color, "owner": b.owner,
+        "collaborators": _collaborator_count(b, db),
+        "collaborator_limit": _collaborator_limit(b),
+        "lists": len(b.lists), "cards": sum(len(l.cards) for l in b.lists),
+        "created_at": b.created_at, "is_archived": b.is_archived,
+    }
+
+
+def _user_or_404(user_id: int, db: Session) -> models.User:
+    user = db.query(models.User).filter(models.User.id == user_id).first()
+    if not user:
+        raise HTTPException(404, "User not found")
+    return user
+
+
+def _remove_file(stored_name: str):
+    path = os.path.join(UPLOAD_DIR, stored_name)
+    if os.path.exists(path):
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+
+
+def _purge_board_files(board: models.Board):
+    for lst in board.lists:
+        for card in lst.cards:
+            for att in card.attachments:
+                _remove_file(att.stored_name)
+
+
+def _file_size_total(db: Session) -> int:
+    return int(sum(a.file_size for a in db.query(models.Attachment).all()))
+
+
+@app.get("/api/admin/stats", response_model=schemas.AdminStats)
+def admin_stats(db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    U, C = models.User, models.Card
+    boards = db.query(models.Board).all()
+    live = [b for b in boards if not b.is_archived]
+    return {
+        "users":           db.query(U).count(),
+        "active_users":    db.query(U).filter(U.is_active.is_(True)).count(),
+        "suspended_users": db.query(U).filter(U.is_active.is_(False)).count(),
+        "admins":          db.query(U).filter(U.is_admin.is_(True)).count(),
+        "support_admins":  db.query(U).filter(U.is_support.is_(True)).count(),
+        "unlimited_users": db.query(U).filter(U.unlimited_invites.is_(True)).count(),
+        "boards":          len(live),
+        "archived_boards": len(boards) - len(live),
+        "cards":           db.query(C).count(),
+        "completed_cards": db.query(C).filter(C.is_completed.is_(True)).count(),
+        "overdue_cards":   db.query(C).filter(C.is_completed.is_(False), C.deadline < datetime.now(timezone.utc)).count(),
+        "active_invites":  db.query(models.BoardInvite).filter(models.BoardInvite.is_active.is_(True)).count(),
+        "boards_at_limit": sum(1 for b in live if _board_is_full(b, db)),
+        "pending_requests": db.query(models.LimitRequest).filter(models.LimitRequest.status == "pending").count(),
+        "storage_bytes":   _file_size_total(db),
+        "default_limit":   int(sysutil.get_settings(db)["default_collaborator_limit"]),
+    }
+
+
+# ── Users ────────────────────────────────────────────────────────────────────
+@app.get("/api/admin/users", response_model=List[schemas.AdminUserOut])
+def admin_list_users(db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    users = db.query(models.User).order_by(models.User.created_at, models.User.id).all()
+    return [_admin_user_out(u, db) for u in users]
+
+
+@app.patch("/api/admin/users/{user_id}", response_model=schemas.AdminUserOut)
+def admin_update_user(user_id: int, body: schemas.AdminUserUpdate, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    user = _user_or_404(user_id, db)
+    changes = body.model_dump(exclude_unset=True)
+    if user.id == admin.id and (changes.get("is_admin") is False or changes.get("is_active") is False):
+        raise HTTPException(400, "You can't remove your own admin access or suspend yourself")
+    if "full_name" in changes:
+        changes["full_name"] = (changes["full_name"] or "").strip()
+        if not changes["full_name"]:
+            raise HTTPException(400, "Name can't be empty")
+    if "email" in changes:
+        email = (changes["email"] or "").strip().lower()
+        if "@" not in email:
+            raise HTTPException(400, "Enter a valid email address")
+        if db.query(models.User).filter(models.User.email == email, models.User.id != user.id).first():
+            raise HTTPException(400, "Email already registered")
+        changes["email"] = email
+    if changes.get("collaborator_limit") is not None and not (1 <= changes["collaborator_limit"] <= 10000):
+        raise HTTPException(400, "Collaborator limit must be between 1 and 10000")
+    diffs = []
+    for k, v in changes.items():
+        if getattr(user, k) != v:
+            diffs.append(f"{k}: {getattr(user, k)} → {v}")
+            setattr(user, k, v)
+    if changes.get("is_active") is False:
+        user.token_version = (user.token_version or 0) + 1
+    if diffs:
+        sysutil.syslog(db, admin, "user.updated", "user", user.id, user.username, "; ".join(diffs))
+    db.commit()
+    db.refresh(user)
+    return _admin_user_out(user, db)
+
+
+@app.post("/api/admin/users/{user_id}/reset-password", status_code=204)
+def admin_reset_password(user_id: int, body: schemas.AdminPasswordReset, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    user = _user_or_404(user_id, db)
+    min_len = int(sysutil.get_settings(db)["min_password_length"])
+    if len(body.password) < min_len:
+        raise HTTPException(400, f"Password must be at least {min_len} characters")
+    user.hashed_password = auth.hash_password(body.password)
+    user.token_version = (user.token_version or 0) + 1   # old sessions end
+    sysutil.syslog(db, admin, "user.password_reset", "user", user.id, user.username)
+    db.commit()
+
+
+@app.post("/api/admin/users/{user_id}/sign-out", status_code=204)
+def admin_sign_out_user(user_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    user = _user_or_404(user_id, db)
+    user.token_version = (user.token_version or 0) + 1
+    sysutil.syslog(db, admin, "user.signed_out", "user", user.id, user.username, "all sessions revoked")
+    db.commit()
+
+
+@app.post("/api/admin/users/{user_id}/impersonate", response_model=schemas.Token)
+def admin_impersonate(user_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    user = _user_or_404(user_id, db)
+    if user.id == admin.id:
+        raise HTTPException(400, "You're already signed in as yourself")
+    if user.is_admin or user.is_support:
+        raise HTTPException(400, "You can't view as another admin")
+    if not user.is_active:
+        raise HTTPException(400, "This account is suspended")
+    sysutil.syslog(db, admin, "user.impersonated", "user", user.id, user.username, "started 'view as' session")
+    db.commit()
+    token = auth.token_for(user, imp=admin.id)
+    return {"access_token": token, "token_type": "bearer", "user": user}
+
+
+@app.delete("/api/admin/users/{user_id}", status_code=204)
+def admin_delete_user(user_id: int, transfer_to: Optional[int] = None, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    user = _user_or_404(user_id, db)
+    if user.id == admin.id:
+        raise HTTPException(400, "You can't delete your own account")
+    if user.is_admin:
+        raise HTTPException(400, "Remove this user's admin access before deleting the account")
+    owned = db.query(models.Board).filter(models.Board.owner_id == user.id).all()
+    target = None
+    if transfer_to is not None:
+        target = _user_or_404(transfer_to, db)
+        if target.id == user.id or not target.is_active:
+            raise HTTPException(400, "Pick an active user to receive the boards")
+    note = f"{len(owned)} board(s) " + (f"transferred to {target.username}" if target else "deleted")
+    for b in owned:
+        if target:
+            _set_board_owner(b, target, db, keep_old_as=None)
+        else:
+            _purge_board_files(b)
+            db.delete(b)
+    db.flush()
+    db.query(models.Comment).filter(models.Comment.author_id == user.id).delete(synchronize_session=False)
+    for att in db.query(models.Attachment).filter(models.Attachment.uploader_id == user.id).all():
+        _remove_file(att.stored_name)
+        db.delete(att)
+    db.flush()
+    sysutil.syslog(db, admin, "user.deleted", "user", user.id, user.username, note)
+    db.expire_all()
+    db.delete(db.get(models.User, user_id))
+    db.commit()
+
+
+class BulkUsers(BaseModel):
+    ids: List[int]
+    action: str   # suspend | activate | grant_unlimited | revoke_unlimited | sign_out | set_limit | clear_limit
+    limit: Optional[int] = None
+
+
+@app.post("/api/admin/users/bulk")
+def admin_bulk_users(body: BulkUsers, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    valid = {"suspend", "activate", "grant_unlimited", "revoke_unlimited", "sign_out", "set_limit", "clear_limit"}
+    if body.action not in valid:
+        raise HTTPException(400, "Unknown action")
+    if body.action == "set_limit" and not (body.limit and 1 <= body.limit <= 10000):
+        raise HTTPException(400, "Provide a limit between 1 and 10000")
+    updated, skipped = 0, []
+    for uid in body.ids:
+        u = db.query(models.User).filter(models.User.id == uid).first()
+        if not u or (u.id == admin.id and body.action in ("suspend", "sign_out")):
+            skipped.append(uid)
+            continue
+        if body.action == "suspend":
+            u.is_active = False
+            u.token_version = (u.token_version or 0) + 1
+        elif body.action == "activate":
+            u.is_active = True
+        elif body.action == "grant_unlimited":
+            u.unlimited_invites = True
+        elif body.action == "revoke_unlimited":
+            u.unlimited_invites = False
+        elif body.action == "sign_out":
+            u.token_version = (u.token_version or 0) + 1
+        elif body.action == "set_limit":
+            u.collaborator_limit = body.limit
+        elif body.action == "clear_limit":
+            u.collaborator_limit = None
+        updated += 1
+    sysutil.syslog(db, admin, "user.bulk", "user", None, f"{updated} users", f"{body.action}"
+                   + (f" ({body.limit})" if body.action == "set_limit" else ""))
+    db.commit()
+    return {"updated": updated, "skipped": skipped}
+
+
+@app.get("/api/admin/users/{user_id}/history")
+def admin_user_history(user_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    user = _user_or_404(user_id, db)
+    rows = (
+        db.query(models.SystemLog)
+        .filter(models.SystemLog.actor_id == user.id, models.SystemLog.action.in_(["login", "login.failed", "login.blocked", "user.registered"]))
+        .order_by(models.SystemLog.id.desc()).limit(30).all()
+    )
+    failed = (
+        db.query(models.SystemLog)
+        .filter(models.SystemLog.action == "login.failed", models.SystemLog.target_id == user.id)
+        .order_by(models.SystemLog.id.desc()).limit(10).all()
+    )
+    events = [{"at": r.created_at, "action": r.action, "details": r.details} for r in rows]
+    events += [{"at": r.created_at, "action": r.action, "details": "bad password"} for r in failed if r.actor_id != user.id]
+    events.sort(key=lambda e: e["at"], reverse=True)
+    return {"last_login_at": user.last_login_at, "events": events[:30]}
+
+
+# ── Boards ───────────────────────────────────────────────────────────────────
+@app.get("/api/admin/boards", response_model=List[schemas.AdminBoardOut])
+def admin_list_boards(db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    return [_admin_board_row(b, db) for b in db.query(models.Board).order_by(models.Board.created_at, models.Board.id).all()]
+
+
+@app.get("/api/admin/boards/{board_id}/members", response_model=List[schemas.BoardMemberOut])
+def admin_board_members(board_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    _get_board_or_404(board_id, db)
+    return db.query(models.BoardMember).filter(models.BoardMember.board_id == board_id).all()
+
+
+class AdminMemberBody(BaseModel):
+    user_id: Optional[int] = None
+    role: str = "member"
+
+
+@app.post("/api/admin/boards/{board_id}/members", response_model=schemas.BoardMemberOut, status_code=201)
+async def admin_add_board_member(board_id: int, body: AdminMemberBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    board = _get_board_or_404(board_id, db)
+    if body.role not in ("admin", "member"):
+        raise HTTPException(400, "Role must be 'admin' or 'member'")
+    user = _user_or_404(body.user_id or 0, db)
+    if db.query(models.BoardMember).filter(models.BoardMember.board_id == board_id, models.BoardMember.user_id == user.id).first():
+        raise HTTPException(409, "User is already a member")
+    _assert_room_for_collaborator(board, db)
+    member = models.BoardMember(board_id=board_id, user_id=user.id, role=body.role)
+    db.add(member)
+    _log(db, board_id, admin, "member.added", "member", user.id, user.full_name, f"as {body.role} (by system admin)")
+    sysutil.syslog(db, admin, "board.member_added", "board", board_id, board.title, f"{user.username} as {body.role}")
+    db.commit()
+    db.refresh(member)
+    await manager.broadcast(board_id, {"type": "member_added", "user_id": user.id})
+    return member
+
+
+@app.put("/api/admin/boards/{board_id}/members/{user_id}", response_model=schemas.BoardMemberOut)
+async def admin_change_member_role(board_id: int, user_id: int, body: AdminMemberBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    board = _get_board_or_404(board_id, db)
+    if body.role not in ("admin", "member"):
+        raise HTTPException(400, "Role must be 'admin' or 'member'")
+    if user_id == board.owner_id:
+        raise HTTPException(400, "Use 'transfer ownership' to change the owner")
+    member = db.query(models.BoardMember).filter(models.BoardMember.board_id == board_id, models.BoardMember.user_id == user_id).first()
+    if not member:
+        raise HTTPException(404, "Member not found")
+    old, member.role = member.role, body.role
+    _log(db, board_id, admin, "member.role_changed", "member", user_id, member.user.full_name, f"{old} → {body.role} (by system admin)")
+    sysutil.syslog(db, admin, "board.member_role", "board", board_id, board.title, f"{member.user.username}: {old} → {body.role}")
+    db.commit()
+    db.refresh(member)
+    await manager.broadcast(board_id, {"type": "member_updated", "user_id": user_id, "role": body.role})
+    return member
+
+
+@app.delete("/api/admin/boards/{board_id}/members/{user_id}", status_code=204)
+async def admin_remove_board_member(board_id: int, user_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    board = _get_board_or_404(board_id, db)
+    if user_id == board.owner_id:
+        raise HTTPException(400, "Cannot remove the board owner")
+    member = db.query(models.BoardMember).filter(models.BoardMember.board_id == board_id, models.BoardMember.user_id == user_id).first()
+    if not member:
+        raise HTTPException(404, "Member not found")
+    _log(db, board_id, admin, "member.removed", "member", user_id, member.user.full_name, "by system admin")
+    sysutil.syslog(db, admin, "board.member_removed", "board", board_id, board.title, member.user.username)
+    db.delete(member)
+    db.commit()
+    await manager.broadcast(board_id, {"type": "member_removed", "user_id": user_id})
+
+
+def _set_board_owner(board: models.Board, new_owner: models.User, db: Session, keep_old_as: Optional[str] = "admin"):
+    old_id = board.owner_id
+    old_member = db.query(models.BoardMember).filter(models.BoardMember.board_id == board.id, models.BoardMember.user_id == old_id).first()
+    if old_member:
+        if keep_old_as:
+            old_member.role = keep_old_as
+        else:
+            db.delete(old_member)
+    new_member = db.query(models.BoardMember).filter(models.BoardMember.board_id == board.id, models.BoardMember.user_id == new_owner.id).first()
+    if new_member:
+        new_member.role = "owner"
+    else:
+        db.add(models.BoardMember(board_id=board.id, user_id=new_owner.id, role="owner"))
+    board.owner_id = new_owner.id
+
+
+class TransferBody(BaseModel):
+    user_id: int
+
+
+@app.post("/api/admin/boards/{board_id}/transfer", response_model=schemas.AdminBoardOut)
+async def admin_transfer_board(board_id: int, body: TransferBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    board = _get_board_or_404(board_id, db)
+    new_owner = _user_or_404(body.user_id, db)
+    if new_owner.id == board.owner_id:
+        raise HTTPException(400, "That user already owns this board")
+    if not new_owner.is_active:
+        raise HTTPException(400, "Can't transfer to a suspended account")
+    old_name = board.owner.username
+    _set_board_owner(board, new_owner, db)
+    _log(db, board_id, admin, "board.transferred", "board", board_id, board.title, f"{old_name} → {new_owner.username} (by system admin)")
+    sysutil.syslog(db, admin, "board.transferred", "board", board_id, board.title, f"{old_name} → {new_owner.username}")
+    _notify(db, [new_owner.id], admin, "ownership", f"You are now the owner of “{board.title}”.", board_id, None)
+    db.commit()
+    db.refresh(board)
+    await manager.broadcast(board_id, {"type": "member_updated", "user_id": new_owner.id, "role": "owner"})
+    return _admin_board_row(board, db)
+
+
+@app.post("/api/admin/boards/{board_id}/restore", response_model=schemas.AdminBoardOut)
+def admin_restore_board(board_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    board = _get_board_or_404(board_id, db)
+    board.is_archived, board.archived_at = False, None
+    _log(db, board_id, admin, "board.restored", "board", board_id, board.title, "by system admin")
+    sysutil.syslog(db, admin, "board.restored", "board", board_id, board.title)
+    db.commit()
+    db.refresh(board)
+    return _admin_board_row(board, db)
+
+
+@app.post("/api/admin/boards/{board_id}/archive", response_model=schemas.AdminBoardOut)
+def admin_archive_board(board_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    board = _get_board_or_404(board_id, db)
+    board.is_archived, board.archived_at = True, datetime.now(timezone.utc)
+    _log(db, board_id, admin, "board.archived", "board", board_id, board.title, "by system admin")
+    sysutil.syslog(db, admin, "board.archived", "board", board_id, board.title)
+    db.commit()
+    db.refresh(board)
+    return _admin_board_row(board, db)
+
+
+@app.delete("/api/admin/boards/{board_id}", status_code=204)
+def admin_delete_board(board_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    board = _get_board_or_404(board_id, db)
+    sysutil.syslog(db, admin, "board.deleted", "board", board_id, board.title, f"owner {board.owner.username}")
+    _purge_board_files(board)
+    db.delete(board)
+    db.commit()
+
+
+# ── Storage ──────────────────────────────────────────────────────────────────
+@app.get("/api/admin/storage")
+def admin_storage(db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    atts = db.query(models.Attachment).all()
+    by_board: dict = defaultdict(lambda: {"bytes": 0, "files": 0, "title": ""})
+    by_user: dict = defaultdict(lambda: {"bytes": 0, "files": 0, "name": ""})
+    rows = []
+    for a in atts:
+        card = a.card
+        board = card.list.board if card and card.list else None
+        bid = board.id if board else 0
+        by_board[bid]["bytes"] += a.file_size
+        by_board[bid]["files"] += 1
+        by_board[bid]["title"] = board.title if board else "(deleted board)"
+        by_user[a.uploader_id]["bytes"] += a.file_size
+        by_user[a.uploader_id]["files"] += 1
+        by_user[a.uploader_id]["name"] = a.uploader.full_name if a.uploader else "?"
+        rows.append({
+            "id": a.id, "filename": a.filename, "size": a.file_size, "content_type": a.content_type,
+            "board_id": bid, "board_title": board.title if board else "", "card_title": card.title if card else "",
+            "uploader": a.uploader.full_name if a.uploader else "", "created_at": a.created_at,
+        })
+    rows.sort(key=lambda r: r["size"], reverse=True)
+    total = sum(a.file_size for a in atts)
+    return {
+        "total_bytes": total, "file_count": len(atts),
+        "max_upload_mb": int(sysutil.get_settings(db)["max_upload_mb"]),
+        "by_board": sorted(({"board_id": k, **v} for k, v in by_board.items()), key=lambda x: x["bytes"], reverse=True)[:15],
+        "by_user": sorted(({"user_id": k, **v} for k, v in by_user.items()), key=lambda x: x["bytes"], reverse=True)[:15],
+        "largest": rows[:50],
+    }
+
+
+@app.delete("/api/admin/attachments/{attachment_id}", status_code=204)
+async def admin_delete_attachment(attachment_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    att = db.query(models.Attachment).filter(models.Attachment.id == attachment_id).first()
+    if not att:
+        raise HTTPException(404, "File not found")
+    card = att.card
+    board_id = card.list.board_id
+    _remove_file(att.stored_name)
+    _log(db, board_id, admin, "attachment.removed", "card", card.id, card.title, f"{att.filename} (by system admin)", card_id=card.id)
+    sysutil.syslog(db, admin, "attachment.deleted", "attachment", att.id, att.filename, f"{att.file_size} bytes")
+    db.delete(att)
+    db.commit()
+    db.refresh(card)
+    await _broadcast_card(board_id, card)
+
+
+# ── System audit log ─────────────────────────────────────────────────────────
+def _parse_day(value: Optional[str], end: bool = False):
+    if not value:
+        return None
+    try:
+        d = datetime.fromisoformat(value)
+    except ValueError:
+        raise HTTPException(400, "Dates must look like 2026-01-31")
+    if d.tzinfo is None:
+        d = d.replace(tzinfo=timezone.utc)
+    return d + timedelta(days=1) if end else d
+
+
+def _query_logs(db: Session, source: str, q, action, actor, date_from, date_to):
+    start, stop = _parse_day(date_from), _parse_day(date_to, end=True)
+    if source == "boards":
+        M = models.Activity
+        qry = db.query(M)
+        if action:
+            qry = qry.filter(M.action.like(f"{action}%"))
+        if actor:
+            qry = qry.join(models.User, models.User.id == M.user_id).filter(models.User.username.ilike(f"%{actor}%"))
+        if q:
+            qry = qry.filter((M.entity_title.ilike(f"%{q}%")) | (M.details.ilike(f"%{q}%")))
+        if start:
+            qry = qry.filter(M.created_at >= start)
+        if stop:
+            qry = qry.filter(M.created_at < stop)
+        return qry.order_by(M.id.desc()), "boards"
+    M = models.SystemLog
+    qry = db.query(M)
+    if action:
+        qry = qry.filter(M.action.like(f"{action}%"))
+    if actor:
+        qry = qry.filter(M.actor_name.ilike(f"%{actor}%"))
+    if q:
+        qry = qry.filter((M.target_label.ilike(f"%{q}%")) | (M.details.ilike(f"%{q}%")))
+    if start:
+        qry = qry.filter(M.created_at >= start)
+    if stop:
+        qry = qry.filter(M.created_at < stop)
+    return qry.order_by(M.id.desc()), "system"
+
+
+def _log_row(r, source: str) -> dict:
+    if source == "boards":
+        return {"id": r.id, "at": r.created_at, "actor": r.user.username if r.user else "", "action": r.action,
+                "target": f"{r.entity_type}: {r.entity_title}" if r.entity_title else r.entity_type,
+                "details": r.details or "", "board_id": r.board_id}
+    return {"id": r.id, "at": r.created_at, "actor": r.actor_name, "action": r.action,
+            "target": f"{r.target_type}: {r.target_label}" if r.target_label else r.target_type,
+            "details": r.details or "", "board_id": r.target_id if r.target_type == "board" else None}
+
+
+@app.get("/api/admin/logs")
+def admin_logs(source: str = "system", q: Optional[str] = None, action: Optional[str] = None,
+               actor: Optional[str] = None, date_from: Optional[str] = None, date_to: Optional[str] = None,
+               limit: int = 50, offset: int = 0, db: Session = Depends(get_db),
+               _: models.User = Depends(auth.get_admin_viewer)):
+    qry, src = _query_logs(db, source, q, action, actor, date_from, date_to)
+    total = qry.count()
+    rows = qry.offset(max(offset, 0)).limit(min(max(limit, 1), 200)).all()
+    return {"total": total, "items": [_log_row(r, src) for r in rows]}
+
+
+# ── Analytics ────────────────────────────────────────────────────────────────
+@app.get("/api/admin/analytics")
+def admin_analytics(days: int = 30, db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    days = min(max(days, 7), 90)
+    today = datetime.now(timezone.utc).date()
+    start_day = today - timedelta(days=days - 1)
+    start = datetime(start_day.year, start_day.month, start_day.day, tzinfo=timezone.utc)
+    labels = [(start_day + timedelta(days=i)).isoformat() for i in range(days)]
+
+    def bucket(rows) -> list:
+        c = Counter()
+        for (ts,) in rows:
+            if ts is None:
+                continue
+            c[(ts if ts.tzinfo else ts.replace(tzinfo=timezone.utc)).astimezone(timezone.utc).date().isoformat()] += 1
+        return [c.get(d, 0) for d in labels]
+
+    SL, A = models.SystemLog, models.Activity
+    series = {
+        "signups":  bucket(db.query(models.User.created_at).filter(models.User.created_at >= start).all()),
+        "logins":   bucket(db.query(SL.created_at).filter(SL.action == "login", SL.created_at >= start).all()),
+        "boards":   bucket(db.query(models.Board.created_at).filter(models.Board.created_at >= start).all()),
+        "cards":    bucket(db.query(models.Card.created_at).filter(models.Card.created_at >= start).all()),
+        "activity": bucket(db.query(A.created_at).filter(A.created_at >= start).all()),
+    }
+    # most active boards / users in range
+    board_counts, user_counts = Counter(), Counter()
+    for bid, uid in db.query(A.board_id, A.user_id).filter(A.created_at >= start).all():
+        board_counts[bid] += 1
+        if uid:
+            user_counts[uid] += 1
+    titles = {b.id: b.title for b in db.query(models.Board).filter(models.Board.id.in_(list(board_counts) or [0])).all()}
+    names = {u.id: u.full_name for u in db.query(models.User).filter(models.User.id.in_(list(user_counts) or [0])).all()}
+    active_since = db.query(SL.actor_id).filter(SL.action == "login", SL.created_at >= datetime.now(timezone.utc) - timedelta(days=7)).distinct().count()
+    return {
+        "days": days, "labels": labels, "series": series,
+        "top_boards": [{"board_id": k, "title": titles.get(k, "(deleted)"), "events": v} for k, v in board_counts.most_common(5)],
+        "top_users": [{"user_id": k, "name": names.get(k, "?"), "events": v} for k, v in user_counts.most_common(5)],
+        "active_last_7d": active_since,
+    }
+
+
+# ── System settings (+ public bits) ──────────────────────────────────────────
+class SettingsBody(BaseModel):
+    registration_open: Optional[bool] = None
+    default_collaborator_limit: Optional[int] = Field(None, ge=1, le=10000)
+    min_password_length: Optional[int] = Field(None, ge=4, le=64)
+    max_upload_mb: Optional[int] = Field(None, ge=1, le=500)
+    announcement: Optional[str] = Field(None, max_length=300)
+    announcement_level: Optional[str] = None
+    default_priorities: Optional[List[dict]] = None
+
+
+@app.get("/api/public/settings")
+def public_settings(db: Session = Depends(get_db)):
+    cfg = sysutil.get_settings(db)
+    return {k: cfg[k] for k in ("registration_open", "announcement", "announcement_level", "min_password_length")}
+
+
+@app.get("/api/admin/settings")
+def admin_get_settings(db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    return sysutil.get_settings(db)
+
+
+@app.put("/api/admin/settings")
+def admin_put_settings(body: SettingsBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    changes = body.model_dump(exclude_unset=True)
+    if "announcement_level" in changes and changes["announcement_level"] not in ("info", "warning"):
+        raise HTTPException(400, "Announcement level must be 'info' or 'warning'")
+    if "default_priorities" in changes:
+        pr = changes["default_priorities"] or []
+        if not (1 <= len(pr) <= 12):
+            raise HTTPException(400, "Provide between 1 and 12 default priorities")
+        clean = []
+        for p in pr:
+            name, color = str(p.get("name", "")).strip()[:40], str(p.get("color", ""))
+            if not name or not re.fullmatch(r"#[0-9a-fA-F]{6}", color):
+                raise HTTPException(400, "Each priority needs a name and a #rrggbb color")
+            clean.append({"name": name, "color": color})
+        changes["default_priorities"] = clean
+    before = sysutil.get_settings(db)
+    sysutil.set_settings(db, changes)
+    diffs = [f"{k}: {before.get(k)!r} → {v!r}" for k, v in changes.items() if before.get(k) != v and k != "default_priorities"]
+    if "default_priorities" in changes and before["default_priorities"] != changes["default_priorities"]:
+        diffs.append("default priorities updated")
+    if diffs:
+        sysutil.syslog(db, admin, "settings.updated", "settings", None, "System settings", "; ".join(diffs)[:900])
+    db.commit()
+    return sysutil.get_settings(db)
+
+
+class BroadcastBody(BaseModel):
+    message: str = Field(..., min_length=1, max_length=300)
+    audience: str = "all"   # all | owners | admins
+
+
+@app.post("/api/admin/broadcast")
+def admin_broadcast(body: BroadcastBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    users = db.query(models.User).filter(models.User.is_active.is_(True)).all()
+    if body.audience == "owners":
+        owner_ids = {r[0] for r in db.query(models.Board.owner_id).all()}
+        users = [u for u in users if u.id in owner_ids]
+    elif body.audience == "admins":
+        users = [u for u in users if u.is_admin or u.is_support]
+    elif body.audience != "all":
+        raise HTTPException(400, "Audience must be all, owners or admins")
+    for u in users:
+        db.add(models.Notification(user_id=u.id, type="announcement", message=body.message.strip()))
+    sysutil.syslog(db, admin, "broadcast.sent", "broadcast", None, body.audience, body.message.strip()[:200])
+    db.commit()
+    return {"sent": len(users)}
+
+
+# ── Collaborator-limit requests ──────────────────────────────────────────────
+class LimitRequestBody(BaseModel):
+    board_id: Optional[int] = None
+    message: str = Field("", max_length=500)
+
+
+def _limit_request_out(r: models.LimitRequest) -> dict:
+    return {
+        "id": r.id, "status": r.status, "message": r.message, "created_at": r.created_at, "resolved_at": r.resolved_at,
+        "board_id": r.board_id, "board_title": r.board.title if r.board else "",
+        "user": schemas.UserOut.model_validate(r.user).model_dump(),
+    }
+
+
+@app.post("/api/limit-requests", status_code=201)
+def create_limit_request(body: LimitRequestBody, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    if current_user.is_admin or current_user.unlimited_invites:
+        raise HTTPException(400, "You already have unlimited collaborators")
+    if db.query(models.LimitRequest).filter(models.LimitRequest.user_id == current_user.id, models.LimitRequest.status == "pending").first():
+        raise HTTPException(409, "You already have a pending request")
+    board = None
+    if body.board_id:
+        board = _get_board_or_404(body.board_id, db)
+        if board.owner_id != current_user.id:
+            raise HTTPException(403, "Only the board owner can ask for more room")
+    req = models.LimitRequest(user_id=current_user.id, board_id=board.id if board else None, message=body.message.strip())
+    db.add(req)
+    admins = db.query(models.User).filter(models.User.is_admin.is_(True), models.User.is_active.is_(True)).all()
+    _notify(db, [a.id for a in admins], current_user, "limit_request",
+            f"{current_user.full_name} asked for more collaborator room" + (f" on “{board.title}”." if board else "."), board.id if board else None, None)
+    sysutil.syslog(db, current_user, "limit.requested", "board", board.id if board else None, board.title if board else "", body.message.strip()[:200])
+    db.commit()
+    db.refresh(req)
+    return _limit_request_out(req)
+
+
+@app.get("/api/limit-requests/mine")
+def my_limit_requests(db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    rows = db.query(models.LimitRequest).filter(models.LimitRequest.user_id == current_user.id).order_by(models.LimitRequest.id.desc()).limit(10).all()
+    return [_limit_request_out(r) for r in rows]
+
+
+@app.get("/api/admin/limit-requests")
+def admin_limit_requests(status: Optional[str] = None, db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    qry = db.query(models.LimitRequest)
+    if status:
+        qry = qry.filter(models.LimitRequest.status == status)
+    return [_limit_request_out(r) for r in qry.order_by(models.LimitRequest.id.desc()).limit(200).all()]
+
+
+class ApproveBody(BaseModel):
+    limit: Optional[int] = Field(None, ge=1, le=10000)   # omit = unlimited
+
+
+class DenyBody(BaseModel):
+    note: str = Field("", max_length=300)
+
+
+def _resolve_request(req_id: int, db: Session) -> models.LimitRequest:
+    req = db.query(models.LimitRequest).filter(models.LimitRequest.id == req_id).first()
+    if not req:
+        raise HTTPException(404, "Request not found")
+    if req.status != "pending":
+        raise HTTPException(409, f"Already {req.status}")
+    return req
+
+
+@app.post("/api/admin/limit-requests/{req_id}/approve")
+def admin_approve_request(req_id: int, body: ApproveBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    req = _resolve_request(req_id, db)
+    user = req.user
+    if body.limit is None:
+        user.unlimited_invites = True
+        user.collaborator_limit = None
+        detail, msg = "unlimited", "Your request was approved: you can now invite unlimited collaborators."
+    else:
+        user.collaborator_limit = body.limit
+        detail, msg = f"limit {body.limit}", f"Your request was approved: you can now have up to {body.limit} collaborators per board."
+    req.status, req.resolved_by, req.resolved_at = "approved", admin.id, datetime.now(timezone.utc)
+    db.add(models.Notification(user_id=user.id, type="limit_approved", message=msg, board_id=req.board_id))
+    sysutil.syslog(db, admin, "limit.approved", "user", user.id, user.username, detail)
+    db.commit()
+    return _limit_request_out(req)
+
+
+@app.post("/api/admin/limit-requests/{req_id}/deny")
+def admin_deny_request(req_id: int, body: DenyBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    req = _resolve_request(req_id, db)
+    req.status, req.resolved_by, req.resolved_at = "denied", admin.id, datetime.now(timezone.utc)
+    msg = "Your request for more collaborator room was declined." + (f" Note: {body.note.strip()}" if body.note.strip() else "")
+    db.add(models.Notification(user_id=req.user_id, type="limit_denied", message=msg, board_id=req.board_id))
+    sysutil.syslog(db, admin, "limit.denied", "user", req.user_id, req.user.username, body.note.strip()[:200])
+    db.commit()
+    return _limit_request_out(req)
+
+
+# ── Exports ──────────────────────────────────────────────────────────────────
+def _export_response(rows: List[dict], name: str, fmt: str) -> Response:
+    if fmt == "json":
+        body = _json.dumps(rows, default=str, indent=2)
+        return Response(body, media_type="application/json", headers={"Content-Disposition": f'attachment; filename="{name}.json"'})
+    buf = io.StringIO()
+    if rows:
+        w = csv.DictWriter(buf, fieldnames=list(rows[0].keys()))
+        w.writeheader()
+        for r in rows:
+            # neutralise spreadsheet formula injection
+            w.writerow({k: ("'" + str(v) if isinstance(v, str) and v[:1] in "=+-@" else v) for k, v in r.items()})
+    return Response(buf.getvalue(), media_type="text/csv", headers={"Content-Disposition": f'attachment; filename="{name}.csv"'})
+
+
+@app.get("/api/admin/export/{kind}")
+def admin_export(kind: str, fmt: str = "csv", source: str = "system", q: Optional[str] = None, action: Optional[str] = None,
+                 actor: Optional[str] = None, date_from: Optional[str] = None, date_to: Optional[str] = None,
+                 db: Session = Depends(get_db), admin: models.User = Depends(auth.get_admin_viewer)):
+    if fmt not in ("csv", "json"):
+        raise HTTPException(400, "Format must be csv or json")
+    if kind == "users":
+        rows = []
+        for u in db.query(models.User).order_by(models.User.id).all():
+            o = _admin_user_out(u, db)
+            rows.append({"id": u.id, "username": u.username, "email": u.email, "full_name": u.full_name,
+                         "is_admin": u.is_admin, "is_support": u.is_support, "is_active": u.is_active,
+                         "unlimited_invites": u.unlimited_invites, "collaborator_limit": u.collaborator_limit if u.collaborator_limit is not None else "",
+                         "effective_limit": o["effective_limit"] if o["effective_limit"] is not None else "unlimited",
+                         "owned_boards": o["owned_boards"], "joined_boards": o["joined_boards"],
+                         "created_at": u.created_at, "last_login_at": u.last_login_at or ""})
+    elif kind == "boards":
+        rows = []
+        for b in db.query(models.Board).order_by(models.Board.id).all():
+            r = _admin_board_row(b, db)
+            rows.append({"id": b.id, "title": b.title, "owner": b.owner.username, "collaborators": r["collaborators"],
+                         "limit": r["collaborator_limit"] if r["collaborator_limit"] is not None else "unlimited",
+                         "lists": r["lists"], "cards": r["cards"], "archived": b.is_archived, "created_at": b.created_at})
+    elif kind == "logs":
+        qry, src = _query_logs(db, source, q, action, actor, date_from, date_to)
+        rows = [_log_row(r, src) for r in qry.limit(5000).all()]
+    else:
+        raise HTTPException(404, "Unknown export")
+    sysutil.syslog(db, admin, "export.downloaded", "export", None, kind, fmt)
+    db.commit()
+    return _export_response(rows, f"taskboard-{kind}", fmt)
+
+
+# ── Board media (all attachments, grouped by card) ───────────────────────────
+@app.get("/api/boards/{board_id}/media")
+def board_media(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    board = _get_board_or_404(board_id, db)
+    _assert_board_member(board_id, current_user.id, db)
+    groups, total_files, total_bytes = [], 0, 0
+    for lst in board.lists:
+        if lst.is_archived:
+            continue
+        for card in lst.cards:
+            if card.is_archived or not card.attachments:
+                continue
+            files = [{
+                "id": a.id, "filename": a.filename, "size": a.file_size, "content_type": a.content_type,
+                "url": f"/uploads/{a.stored_name}", "uploader": a.uploader.full_name if a.uploader else "",
+                "created_at": a.created_at,
+            } for a in card.attachments]
+            total_files += len(files)
+            total_bytes += sum(f["size"] for f in files)
+            groups.append({"card_id": card.id, "card_title": card.title, "list_title": lst.title,
+                           "last_upload": max(f["created_at"] for f in files), "files": files})
+    groups.sort(key=lambda g: g["last_upload"], reverse=True)
+    return {"total_files": total_files, "total_bytes": total_bytes, "groups": groups}

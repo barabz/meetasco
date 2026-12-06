@@ -27,6 +27,10 @@ class User(Base):
     is_admin          = Column(Boolean, nullable=False, default=False)
     unlimited_invites = Column(Boolean, nullable=False, default=False)
     is_active         = Column(Boolean, nullable=False, default=True)
+    is_support        = Column(Boolean, nullable=False, default=False)   # read-only admin console access
+    collaborator_limit = Column(Integer, nullable=True)                  # custom cap (None = system default)
+    token_version     = Column(Integer, nullable=False, default=0)       # bump to sign the user out everywhere
+    last_login_at     = Column(DateTime(timezone=True), nullable=True)
     created_at      = Column(DateTime(timezone=True), default=datetime.utcnow)
     boards          = relationship("Board", back_populates="owner")
     board_memberships = relationship("BoardMember", back_populates="user", cascade="all, delete-orphan")
@@ -246,3 +250,39 @@ class Notification(Base):
     key        = Column(String(100), nullable=True, index=True)
     is_read    = Column(Boolean, nullable=False, default=False)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+
+
+# ── System admin (v3) ────────────────────────────────────────────────────────
+class SystemLog(Base):
+    """System-wide audit log: logins, registrations and every admin action."""
+    __tablename__ = "system_logs"
+    id           = Column(BigInteger, primary_key=True, index=True)
+    actor_id     = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    actor_name   = Column(String(100), default="")
+    action       = Column(String(60), nullable=False, index=True)
+    target_type  = Column(String(30), default="")
+    target_id    = Column(BigInteger, nullable=True)
+    target_label = Column(String(200), default="")
+    details      = Column(Text, default="")
+    created_at   = Column(DateTime(timezone=True), default=datetime.utcnow, index=True)
+
+
+class SystemSetting(Base):
+    __tablename__ = "system_settings"
+    key   = Column(String(60), primary_key=True)
+    value = Column(Text, nullable=False, default="")
+
+
+class LimitRequest(Base):
+    """An owner asking the admins for more collaborator room (or unlimited)."""
+    __tablename__ = "limit_requests"
+    id           = Column(BigInteger, primary_key=True, index=True)
+    user_id      = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    board_id     = Column(BigInteger, ForeignKey("boards.id", ondelete="SET NULL"), nullable=True)
+    message      = Column(Text, default="")
+    status       = Column(String(12), nullable=False, default="pending", index=True)  # pending|approved|denied
+    resolved_by  = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    resolved_at  = Column(DateTime(timezone=True), nullable=True)
+    created_at   = Column(DateTime(timezone=True), default=datetime.utcnow)
+    user         = relationship("User", foreign_keys=[user_id], lazy="joined")
+    board        = relationship("Board", lazy="joined")

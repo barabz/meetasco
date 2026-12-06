@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, CheckCheck, AtSign, UserPlus, MessageSquare, Clock, AlertTriangle } from 'lucide-react';
+import { Bell, CheckCheck, AtSign, UserPlus, MessageSquare, Clock, AlertTriangle, Megaphone, Gauge, Crown } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { formatDistanceToNow, parseISO } from 'date-fns';
 import type { AppNotification } from '../types';
@@ -11,6 +11,11 @@ const ICONS: Record<string, React.ReactNode> = {
   comment: <MessageSquare size={14} />,
   due_soon: <Clock size={14} />,
   overdue: <AlertTriangle size={14} />,
+  announcement: <Megaphone size={14} />,
+  limit_request: <Gauge size={14} />,
+  limit_approved: <Gauge size={14} />,
+  limit_denied: <Gauge size={14} />,
+  ownership: <Crown size={14} />,
 };
 
 export default function NotificationBell() {
@@ -53,6 +58,7 @@ export default function NotificationBell() {
       setItems((prev) => prev.map((x) => (x.id === n.id ? { ...x, is_read: true } : x)));
       api.post(`/api/notifications/${n.id}/read`).catch(() => undefined);
     }
+    if (n.type === 'limit_request') { navigate('/admin', { state: { tab: 'requests' } }); return; }
     if (n.board_id) navigate(`/boards/${n.board_id}`, { state: { openCardId: n.card_id } });
   };
 

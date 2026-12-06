@@ -32,7 +32,7 @@ export default function Sidebar({ collapsed }: SidebarProps) {
             <Users size={18} />
             {expanded && <span>Members</span>}
           </NavLink>
-          {user?.is_admin && (
+          {(user?.is_admin || user?.is_support) && (
             <NavLink to="/admin" className={({ isActive }) => `sidebar-link${isActive ? ' active' : ''}`} title="Admin">
               <ShieldCheck size={18} />
               {expanded && <span>Admin</span>}
