@@ -1,12 +1,15 @@
-import { useState, useEffect } from 'react';
-import { useParams, useNavigate, Link } from 'react-router-dom';
-import { ChevronLeft, Users, Link2, X, Copy, Check, Plus, Trash2 } from 'lucide-react';
-import type { Board, Card, User } from '../types';
+import { useState, useEffect, useCallback, useRef } from 'react';
+import { useParams, useNavigate, useLocation } from 'react-router-dom';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings } from 'lucide-react';
+import type { Board, Card, User, BoardPermission, UserPerms } from '../types';
 import api from '../api/client';
 import Layout from '../components/Layout';
 import KanbanBoard from '../components/KanbanBoard';
 import CardModal from '../components/CardModal';
+import PermissionsModal from '../components/PermissionsModal';
 import { trackBoardView } from './HomePage';
+import { useWebSocket } from '../hooks/useWebSocket';
+import type { WsMessage } from '../hooks/useWebSocket';
 
 interface BoardInvite {
   id: number;
@@ -18,29 +21,231 @@ interface BoardInvite {
   created_at: string;
 }
 
+interface BoardMember {
+  user: User;
+  role: string;
+}
+
+const FULL_PERMS: UserPerms = {
+  can_add_list: true,
+  can_delete_list: true,
+  can_add_card: true,
+  can_delete_card: true,
+  can_edit_card: true,
+  can_assign_members: true,
+  can_manage_labels: true,
+  can_manage_members: true,
+};
+
+const AVATAR_COLORS = ['#D97757', '#5A90A8', '#7B8C60', '#B85040', '#C46644', '#8B7355'];
+
+function avatarColor(userId: number) {
+  return AVATAR_COLORS[userId % AVATAR_COLORS.length];
+}
+
+function userInitials(user: User) {
+  const name = user.full_name?.trim() || user.username || '';
+  return name.split(/[\s_-]/).map(w => w[0] ?? '').join('').slice(0, 2).toUpperCase() || '?';
+}
+
 export default function BoardDetailPage() {
   const { id } = useParams<{ id: string }>();
   const navigate = useNavigate();
+  const location = useLocation();
   const [board, setBoard] = useState<Board | null>(null);
   const [users, setUsers] = useState<User[]>([]);
+  const [boardMembers, setBoardMembers] = useState<BoardMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
-  const [showInviteModal, setShowInviteModal] = useState(false);
+  const [invitePanelOpen, setInvitePanelOpen] = useState(false);
+  const [permsPanelOpen, setPermsPanelOpen] = useState(false);
+  const [activeMemberId, setActiveMemberId] = useState<number | null>(null);
   const [invites, setInvites] = useState<BoardInvite[]>([]);
+  const [quota, setQuota] = useState<{ used: number; limit: number | null } | null>(null);
+  const [inviteError, setInviteError] = useState('');
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
+  const [permissions, setPermissions] = useState<BoardPermission[]>([]);
+  const [myRole, setMyRole] = useState<string>('member');
+
+  const inviteRef = useRef<HTMLDivElement>(null);
+  const permsRef = useRef<HTMLDivElement>(null);
+  const avatarsRef = useRef<HTMLDivElement>(null);
+
+  const currentUser: User | null = (() => {
+    try { return JSON.parse(localStorage.getItem('taskboard_user') || 'null'); } catch { return null; }
+  })();
+
+  const isOwner = board ? board.owner_id === currentUser?.id : false;
+
+  const userPerms: UserPerms = (() => {
+    if (!currentUser) return FULL_PERMS;
+    if (myRole === 'owner' || myRole === 'admin') return FULL_PERMS;
+    const perm = permissions.find(p => p.role === 'member');
+    if (!perm) return FULL_PERMS;
+    return {
+      can_add_list: perm.can_add_list,
+      can_delete_list: perm.can_delete_list,
+      can_add_card: perm.can_add_card,
+      can_delete_card: perm.can_delete_card,
+      can_edit_card: perm.can_edit_card,
+      can_assign_members: perm.can_assign_members,
+      can_manage_labels: perm.can_manage_labels,
+      can_manage_members: perm.can_manage_members,
+    };
+  })();
 
   useEffect(() => {
+    const openCardId = (location.state as { openCardId?: number } | null)?.openCardId ?? null;
+    if (openCardId) window.history.replaceState({}, '');
+
     Promise.all([
       api.get(`/api/boards/${id}`),
       api.get('/api/users'),
-    ]).then(([boardRes, usersRes]) => {
+      api.get(`/api/boards/${id}/members`),
+      api.get(`/api/boards/${id}/permissions`),
+    ]).then(([boardRes, usersRes, membersRes, permsRes]) => {
       const b: Board = boardRes.data;
       setBoard(b);
       setUsers(usersRes.data);
+      setBoardMembers(membersRes.data);
       setLoading(false);
       trackBoardView(b.id, b.title, b.color);
+      const me = membersRes.data.find((m: BoardMember) => m.user.id === currentUser?.id);
+      if (me) setMyRole(me.role);
+      setPermissions(permsRes.data);
+      if (openCardId !== null) {
+        const card = b.lists.flatMap((l) => l.cards).find((c) => c.id === openCardId);
+        if (card) setSelectedCard(card);
+      }
     }).catch(() => navigate('/'));
   }, [id, navigate]);
+
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (invitePanelOpen && inviteRef.current && !inviteRef.current.contains(e.target as Node)) {
+        setInvitePanelOpen(false);
+      }
+      if (permsPanelOpen && permsRef.current && !permsRef.current.contains(e.target as Node)) {
+        setPermsPanelOpen(false);
+      }
+      if (activeMemberId !== null && avatarsRef.current && !avatarsRef.current.contains(e.target as Node)) {
+        setActiveMemberId(null);
+      }
+    };
+    document.addEventListener('mousedown', handler);
+    return () => document.removeEventListener('mousedown', handler);
+  }, [invitePanelOpen, permsPanelOpen, activeMemberId]);
+
+  const handleWsMessage = useCallback((msg: WsMessage) => {
+    setBoard((b) => {
+      if (!b) return b;
+      switch (msg.type) {
+        case 'board_updated': {
+          const d = msg.data as Board;
+          return { ...b, title: d.title, description: d.description, color: d.color };
+        }
+        case 'list_created': {
+          const d = msg.data as { id: number; title: string; position: number; board_id: number; cards: Card[]; created_at: string };
+          if (b.lists.find(l => l.id === d.id)) return b;
+          return { ...b, lists: [...b.lists, { ...d, cards: [] }] };
+        }
+        case 'list_updated': {
+          const d = msg.data as { id: number; title: string; position: number };
+          return { ...b, lists: b.lists.map(l => l.id === d.id ? { ...l, title: d.title, position: d.position } : l) };
+        }
+        case 'list_deleted': {
+          return { ...b, lists: b.lists.filter(l => l.id !== (msg.list_id as number)) };
+        }
+        case 'lists_reordered': {
+          const ids = msg.list_ids as number[];
+          const ordered = ids.map((lid, i) => {
+            const l = b.lists.find(x => x.id === lid);
+            return l ? { ...l, position: i } : null;
+          }).filter(Boolean) as typeof b.lists;
+          return { ...b, lists: ordered };
+        }
+        case 'card_created': {
+          const d = msg.data as Card;
+          return {
+            ...b,
+            lists: b.lists.map(l => l.id === d.list_id && !l.cards.find(c => c.id === d.id)
+              ? { ...l, cards: [...l.cards, d] }
+              : l
+            ),
+          };
+        }
+        case 'card_updated': {
+          const d = msg.data as Card;
+          return {
+            ...b,
+            lists: b.lists.map(l => ({
+              ...l,
+              cards: l.cards
+                .filter(c => !(c.id === d.id && l.id !== d.list_id))
+                .map(c => c.id === d.id ? d : c)
+                .concat(l.id === d.list_id && !l.cards.find(c => c.id === d.id) ? [d] : []),
+            })),
+          };
+        }
+        case 'card_deleted': {
+          const cardId = msg.card_id as number;
+          return { ...b, lists: b.lists.map(l => ({ ...l, cards: l.cards.filter(c => c.id !== cardId) })) };
+        }
+        case 'cards_reordered': {
+          const listId = msg.list_id as number;
+          const ids = msg.card_ids as number[];
+          const allCards = b.lists.flatMap(l => l.cards);
+          return {
+            ...b,
+            lists: b.lists.map(l => {
+              if (l.id !== listId) {
+                return { ...l, cards: l.cards.filter(c => !ids.includes(c.id)) };
+              }
+              const ordered = ids.map((cid, i) => {
+                const c = allCards.find(x => x.id === cid);
+                return c ? { ...c, position: i, list_id: listId } : null;
+              }).filter(Boolean) as Card[];
+              return { ...l, cards: ordered };
+            }),
+          };
+        }
+        case 'label_created': {
+          const d = msg.data as typeof b.labels[0];
+          if (b.labels.find(l => l.id === d.id)) return b;
+          return { ...b, labels: [...b.labels, d] };
+        }
+        case 'label_updated': {
+          const d = msg.data as typeof b.labels[0];
+          return { ...b, labels: b.labels.map(l => l.id === d.id ? d : l) };
+        }
+        case 'label_deleted': {
+          const labelId = msg.label_id as number;
+          return { ...b, labels: b.labels.filter(l => l.id !== labelId) };
+        }
+        default:
+          return b;
+      }
+    });
+
+    if (msg.type === 'permissions_updated') {
+      const d = msg.data as BoardPermission;
+      setPermissions(prev => prev.map(p => p.role === d.role ? d : p));
+    }
+
+    if (msg.type === 'card_updated' || msg.type === 'card_deleted') {
+      setSelectedCard(prev => {
+        if (!prev) return prev;
+        if (msg.type === 'card_deleted' && (msg.card_id as number) === prev.id) return null;
+        if (msg.type === 'card_updated') {
+          const d = msg.data as Card;
+          if (d.id === prev.id) return d;
+        }
+        return prev;
+      });
+    }
+  }, []);
+
+  useWebSocket(board?.id, handleWsMessage);
 
   const handleCardUpdated = (updated: Card) => {
     setBoard((b) => {
@@ -59,16 +264,32 @@ export default function BoardDetailPage() {
     setSelectedCard(updated);
   };
 
-  const openInviteModal = async () => {
-    setShowInviteModal(true);
-    const r = await api.get(`/api/boards/${id}/invites`);
-    setInvites(r.data);
+  const openInvitePanel = async () => {
+    const opening = !invitePanelOpen;
+    setInvitePanelOpen(opening);
+    if (opening) {
+      setInviteError('');
+      const [inv, q] = await Promise.all([
+        api.get(`/api/boards/${id}/invites`),
+        api.get(`/api/boards/${id}/collaborator-quota`),
+      ]);
+      setInvites(inv.data);
+      setQuota(q.data);
+    }
   };
 
   const createInvite = async () => {
-    const r = await api.post(`/api/boards/${id}/invites`, {});
-    setInvites((prev) => [...prev, r.data]);
+    setInviteError('');
+    try {
+      const r = await api.post(`/api/boards/${id}/invites`, {});
+      setInvites((prev) => [...prev, r.data]);
+    } catch (e: unknown) {
+      const msg = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      setInviteError(msg || 'Could not create invite link.');
+    }
   };
+
+  const boardFull = quota !== null && quota.limit !== null && quota.used >= quota.limit;
 
   const revokeInvite = async (inviteId: number) => {
     await api.delete(`/api/boards/${id}/invites/${inviteId}`);
@@ -92,7 +313,7 @@ export default function BoardDetailPage() {
 
   if (loading) {
     return (
-      <Layout>
+      <Layout collapseSidebar>
         <div className="loading-state">Loading board...</div>
       </Layout>
     );
@@ -100,22 +321,182 @@ export default function BoardDetailPage() {
 
   if (!board) return null;
 
+  const activeMember = boardMembers.find(m => m.user.id === activeMemberId);
+  const activeMemberCards = activeMemberId !== null
+    ? board.lists.flatMap(l =>
+        l.cards.filter(c => c.members?.some((a: User) => a.id === activeMemberId))
+      )
+    : [];
+
   return (
-    <Layout>
+    <Layout collapseSidebar>
       <div className="board-page" style={{ '--board-color': board.color } as React.CSSProperties}>
         <div className="board-page-header">
-          <button className="btn-ghost btn-sm back-btn" onClick={() => navigate('/')}>
-            <ChevronLeft size={16} /> Home
-          </button>
           <div className="board-page-title-row">
             <div className="board-dot" style={{ background: board.color }} />
             <h1 className="board-page-title">{board.title}</h1>
-            <Link to={`/members?board=${board.id}`} className="board-members-link">
-              <Users size={15} /> Members
-            </Link>
-            <button className="board-members-link" onClick={openInviteModal}>
-              <Link2 size={15} /> Invite
-            </button>
+
+            {/* Stacked member avatars */}
+            <div className="board-member-avatars" ref={avatarsRef}>
+              {boardMembers.slice(0, 6).map((m) => (
+                <div
+                  key={m.user.id}
+                  className={`member-avatar${activeMemberId === m.user.id ? ' member-avatar--active' : ''}`}
+                  style={{ background: avatarColor(m.user.id) }}
+                  title={m.user.full_name || m.user.username}
+                  onClick={() => setActiveMemberId(activeMemberId === m.user.id ? null : m.user.id)}
+                >
+                  {userInitials(m.user)}
+                </div>
+              ))}
+              {boardMembers.length > 6 && (
+                <div className="member-avatar member-avatar--overflow">+{boardMembers.length - 6}</div>
+              )}
+
+              {activeMemberId !== null && activeMember && (
+                <div className="board-panel member-task-panel">
+                  <div className="board-panel-header">
+                    <span className="board-panel-title">{activeMember.user.full_name || activeMember.user.username}'s cards</span>
+                    <button className="btn-ghost btn-icon" onClick={() => setActiveMemberId(null)}>
+                      <X size={14} />
+                    </button>
+                  </div>
+                  <div className="board-panel-body">
+                    {activeMemberCards.length === 0 ? (
+                      <p className="panel-empty">No cards assigned on this board.</p>
+                    ) : (
+                      activeMemberCards.map(card => (
+                        <button
+                          key={card.id}
+                          className="panel-card-row"
+                          onClick={() => { setSelectedCard(card); setActiveMemberId(null); }}
+                        >
+                          <span className="panel-card-title">{card.title}</span>
+                          {card.deadline && (
+                            <span className="panel-card-deadline">
+                              {new Date(card.deadline).toLocaleDateString()}
+                            </span>
+                          )}
+                        </button>
+                      ))
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Invite panel */}
+            <div className="board-header-action" ref={inviteRef}>
+              <button
+                className={`board-members-link${invitePanelOpen ? ' board-members-link--active' : ''}`}
+                onClick={openInvitePanel}
+              >
+                <Link2 size={15} /> Invite
+              </button>
+              {invitePanelOpen && (
+                <div className="board-panel invite-panel">
+                  <div className="board-panel-header">
+                    <span className="board-panel-title">Invite links</span>
+                    <button className="btn-ghost btn-icon" onClick={() => setInvitePanelOpen(false)}>
+                      <X size={14} />
+                    </button>
+                  </div>
+                  {quota && (
+                    <div className={`collab-quota${boardFull ? ' collab-quota--full' : ''}`}>
+                      <div className="collab-quota-row">
+                        <span>Collaborators</span>
+                        <strong>{quota.limit === null ? `${quota.used} · Unlimited` : `${quota.used} / ${quota.limit}`}</strong>
+                      </div>
+                      {quota.limit !== null && (
+                        <div className="collab-quota-bar">
+                          <div style={{ width: `${Math.min(100, (quota.used / quota.limit) * 100)}%` }} />
+                        </div>
+                      )}
+                      {boardFull && (
+                        <p className="collab-quota-note">Limit reached. Ask a system admin for unlimited invites.</p>
+                      )}
+                    </div>
+                  )}
+                  <div className="board-panel-body">
+                    {inviteError && <p className="invite-panel-error">{inviteError}</p>}
+                    {invites.length === 0 && (
+                      <p className="panel-empty">No invite links yet. Create one to share access to this board.</p>
+                    )}
+                    {invites.map((inv) => (
+                      <div key={inv.id} className={`invite-row${!inv.is_active ? ' invite-row--revoked' : ''}`}>
+                        <div className="invite-row-info">
+                          <code className="invite-token">{`${window.location.origin}/invite/${inv.token}`}</code>
+                          <span className="invite-row-meta">
+                            {inv.max_uses !== null ? `${inv.uses_count}/${inv.max_uses} uses` : `${inv.uses_count} uses`}
+                            {!inv.is_active && ' · revoked'}
+                          </span>
+                        </div>
+                        <div className="invite-row-actions">
+                          {inv.is_active && (
+                            <>
+                              <button
+                                className="btn-ghost btn-icon btn-sm"
+                                onClick={() => copyInviteLink(inv.token)}
+                                title="Copy link"
+                              >
+                                {copiedToken === inv.token ? <Check size={14} /> : <Copy size={14} />}
+                              </button>
+                              <button
+                                className="btn-ghost btn-icon btn-sm btn-danger"
+                                onClick={() => revokeInvite(inv.id)}
+                                title="Revoke"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="board-panel-footer">
+                    <button
+                      className="btn-primary btn-sm"
+                      onClick={createInvite}
+                      disabled={boardFull || invites.some(inv => inv.is_active)}
+                      title={boardFull ? 'Collaborator limit reached' : invites.some(inv => inv.is_active) ? 'Revoke the existing link first' : undefined}
+                    >
+                      <Plus size={14} /> New invite link
+                    </button>
+                  </div>
+                </div>
+              )}
+            </div>
+
+            {/* Permissions panel */}
+            {isOwner && (
+              <div className="board-header-action" ref={permsRef}>
+                <button
+                  className={`board-members-link${permsPanelOpen ? ' board-members-link--active' : ''}`}
+                  onClick={() => setPermsPanelOpen(!permsPanelOpen)}
+                >
+                  <Settings size={15} /> Permissions
+                </button>
+                {permsPanelOpen && (
+                  <div className="board-panel perms-panel">
+                    <div className="board-panel-header">
+                      <span className="board-panel-title">Permissions</span>
+                      <button className="btn-ghost btn-icon" onClick={() => setPermsPanelOpen(false)}>
+                        <X size={14} />
+                      </button>
+                    </div>
+                    <div className="board-panel-body">
+                      <PermissionsModal
+                        boardId={board.id}
+                        permissions={permissions}
+                        onClose={() => setPermsPanelOpen(false)}
+                        onPermissionsChanged={setPermissions}
+                      />
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
           {board.description && <p className="board-page-desc">{board.description}</p>}
         </div>
@@ -124,6 +505,7 @@ export default function BoardDetailPage() {
           board={board}
           onCardClick={(card) => setSelectedCard(card)}
           onBoardChange={setBoard}
+          userPerms={userPerms}
         />
       </div>
 
@@ -133,67 +515,12 @@ export default function BoardDetailPage() {
           lists={board.lists}
           users={users}
           boardLabels={board.labels}
+          userPerms={userPerms}
           onClose={() => setSelectedCard(null)}
           onUpdated={handleCardUpdated}
           onDeleted={handleCardDeleted}
           onLabelsChanged={(labels) => setBoard((b) => b ? { ...b, labels } : b)}
         />
-      )}
-
-      {showInviteModal && (
-        <div className="modal-overlay" onClick={() => setShowInviteModal(false)}>
-          <div className="modal-box invite-modal" onClick={(e) => e.stopPropagation()}>
-            <div className="modal-header">
-              <h2 className="modal-title">Invite links</h2>
-              <button className="btn-ghost btn-icon" onClick={() => setShowInviteModal(false)}>
-                <X size={16} />
-              </button>
-            </div>
-
-            <div className="invite-modal-body">
-              {invites.length === 0 && (
-                <p className="invite-empty">No invite links yet. Create one to share access to this board.</p>
-              )}
-              {invites.map((inv) => (
-                <div key={inv.id} className={`invite-row${!inv.is_active ? ' invite-row--revoked' : ''}`}>
-                  <div className="invite-row-info">
-                    <code className="invite-token">{`${window.location.origin}/invite/${inv.token}`}</code>
-                    <span className="invite-row-meta">
-                      {inv.max_uses !== null ? `${inv.uses_count}/${inv.max_uses} uses` : `${inv.uses_count} uses`}
-                      {!inv.is_active && ' · revoked'}
-                    </span>
-                  </div>
-                  <div className="invite-row-actions">
-                    {inv.is_active && (
-                      <>
-                        <button
-                          className="btn-ghost btn-icon btn-sm"
-                          onClick={() => copyInviteLink(inv.token)}
-                          title="Copy link"
-                        >
-                          {copiedToken === inv.token ? <Check size={14} /> : <Copy size={14} />}
-                        </button>
-                        <button
-                          className="btn-ghost btn-icon btn-sm btn-danger"
-                          onClick={() => revokeInvite(inv.id)}
-                          title="Revoke"
-                        >
-                          <Trash2 size={14} />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-              ))}
-            </div>
-
-            <div className="invite-modal-footer">
-              <button className="btn-primary btn-sm" onClick={createInvite}>
-                <Plus size={14} /> New invite link
-              </button>
-            </div>
-          </div>
-        </div>
       )}
     </Layout>
   );

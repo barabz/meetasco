@@ -22,6 +22,9 @@ class UserOut(BaseModel):
     email: str
     full_name: str
     avatar_color: str
+    is_admin: bool = False
+    unlimited_invites: bool = False
+    is_active: bool = True
     created_at: datetime
     model_config = {"from_attributes": True}
 
@@ -77,6 +80,54 @@ class InviteInfo(BaseModel):
     uses_count: int
     max_uses: Optional[int]
     expires_at: Optional[datetime]
+    board_full: bool = False
+
+
+class CollaboratorQuota(BaseModel):
+    used: int
+    limit: Optional[int]  # None = unlimited
+
+
+# ── System admin ──────────────────────────────────────────────────────────────
+class AdminUserOut(UserOut):
+    owned_boards: int = 0
+    joined_boards: int = 0
+
+
+class AdminUserUpdate(BaseModel):
+    is_admin: Optional[bool] = None
+    unlimited_invites: Optional[bool] = None
+    is_active: Optional[bool] = None
+
+
+class AdminPasswordReset(BaseModel):
+    password: str
+
+
+class AdminBoardOut(BaseModel):
+    id: int
+    title: str
+    color: str
+    owner: UserOut
+    collaborators: int
+    collaborator_limit: Optional[int]
+    lists: int
+    cards: int
+    created_at: datetime
+
+
+class AdminStats(BaseModel):
+    users: int
+    active_users: int
+    suspended_users: int
+    admins: int
+    unlimited_users: int
+    boards: int
+    cards: int
+    completed_cards: int
+    overdue_cards: int
+    active_invites: int
+    boards_at_limit: int
 
 
 # ── Label ─────────────────────────────────────────────────────────────────────
@@ -200,6 +251,7 @@ class BoardOut(BaseModel):
     title: str
     description: str
     color: str
+    cover_image_url: Optional[str] = None
     owner_id: int
     owner: UserOut
     lists: List[ListOut] = []
@@ -213,9 +265,37 @@ class BoardSummary(BaseModel):
     title: str
     description: str
     color: str
+    cover_image_url: Optional[str] = None
     owner_id: int
     created_at: datetime
     model_config = {"from_attributes": True}
+
+
+# ── Board Permissions ─────────────────────────────────────────────────────────
+class BoardPermissionOut(BaseModel):
+    id: int
+    board_id: int
+    role: str
+    can_add_list: bool
+    can_delete_list: bool
+    can_add_card: bool
+    can_delete_card: bool
+    can_edit_card: bool
+    can_assign_members: bool
+    can_manage_labels: bool
+    can_manage_members: bool
+    model_config = {"from_attributes": True}
+
+
+class BoardPermissionUpdate(BaseModel):
+    can_add_list: Optional[bool] = None
+    can_delete_list: Optional[bool] = None
+    can_add_card: Optional[bool] = None
+    can_delete_card: Optional[bool] = None
+    can_edit_card: Optional[bool] = None
+    can_assign_members: Optional[bool] = None
+    can_manage_labels: Optional[bool] = None
+    can_manage_members: Optional[bool] = None
 
 
 # ── Reorder ───────────────────────────────────────────────────────────────────

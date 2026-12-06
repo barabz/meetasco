@@ -4,6 +4,9 @@ export interface User {
   email: string;
   full_name: string;
   avatar_color: string;
+  is_admin?: boolean;
+  unlimited_invites?: boolean;
+  is_active?: boolean;
   created_at: string;
 }
 
@@ -52,6 +55,7 @@ export interface Board {
   title: string;
   description: string;
   color: string;
+  cover_image_url: string | null;
   owner_id: number;
   owner: User;
   lists: List[];
@@ -75,6 +79,32 @@ export interface BoardSummary {
   title: string;
   description: string;
   color: string;
+  cover_image_url: string | null;
   owner_id: number;
   created_at: string;
+}
+
+export interface BoardPermission {
+  id: number;
+  board_id: number;
+  role: string;
+  can_add_list: boolean;
+  can_delete_list: boolean;
+  can_add_card: boolean;
+  can_delete_card: boolean;
+  can_edit_card: boolean;
+  can_assign_members: boolean;
+  can_manage_labels: boolean;
+  can_manage_members: boolean;
+}
+
+export interface UserPerms {
+  can_add_list: boolean;
+  can_delete_list: boolean;
+  can_add_card: boolean;
+  can_delete_card: boolean;
+  can_edit_card: boolean;
+  can_assign_members: boolean;
+  can_manage_labels: boolean;
+  can_manage_members: boolean;
 }

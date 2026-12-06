@@ -23,6 +23,9 @@ CREATE TABLE IF NOT EXISTS users (
     full_name     VARCHAR(100) NOT NULL,
     hashed_password TEXT       NOT NULL,
     avatar_color  VARCHAR(20)  NOT NULL DEFAULT '#7c3aed',
+    is_admin          BOOLEAN  NOT NULL DEFAULT FALSE,
+    unlimited_invites BOOLEAN  NOT NULL DEFAULT FALSE,
+    is_active         BOOLEAN  NOT NULL DEFAULT TRUE,
     created_at    TIMESTAMPTZ  NOT NULL DEFAULT NOW()
 );
 

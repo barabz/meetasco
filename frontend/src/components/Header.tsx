@@ -1,15 +1,18 @@
 import { useState, useRef, useEffect } from 'react';
-import { Search, LogOut, Settings, Activity, ClipboardList, X } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Search, LogOut, Settings, Activity, ClipboardList, X, Sun, Moon } from 'lucide-react';
+import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useTheme } from '../context/ThemeContext';
 import Avatar from './Avatar';
 
 export default function Header() {
   const { user, logout } = useAuth();
+  const { theme, toggleTheme } = useTheme();
   const navigate = useNavigate();
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [search, setSearch] = useState('');
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const headerRef = useRef<HTMLElement>(null);
 
   useEffect(() => {
     function handleClick(e: MouseEvent) {
@@ -28,7 +31,13 @@ export default function Header() {
   };
 
   return (
-    <header className="app-header-bar">
+    <header className="app-header-bar" ref={headerRef}>
+      {/* MEETASCO logo — click to go home */}
+      <Link to="/" className="header-logo">
+        <div className="header-logo-icon">M</div>
+        <span className="header-logo-text">MEETASCO</span>
+      </Link>
+
       {/* Search */}
       <div className="header-search-wrap">
         <Search size={15} className="header-search-icon" />
@@ -45,17 +54,22 @@ export default function Header() {
         )}
       </div>
 
-      {/* User bubble */}
+      {/* Theme toggle */}
+      <button
+        className="theme-toggle-btn"
+        onClick={toggleTheme}
+        title={theme === 'light' ? 'Switch to dark mode' : 'Switch to light mode'}
+      >
+        {theme === 'light' ? <Moon size={16} /> : <Sun size={16} />}
+      </button>
+
+      {/* User bubble — rightmost */}
       <div className="header-user-wrap" ref={dropdownRef}>
         <button
           className="header-avatar-btn"
           onClick={() => setDropdownOpen((v) => !v)}
         >
           <Avatar user={user} size="sm" />
-          <div className="header-user-info">
-            <span className="header-user-name">{user?.full_name}</span>
-            <span className="header-user-role">@{user?.username}</span>
-          </div>
         </button>
 
         {dropdownOpen && (

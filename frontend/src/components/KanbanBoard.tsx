@@ -1,6 +1,6 @@
 import { useState, useRef } from 'react';
 import { Plus } from 'lucide-react';
-import type { Board, Card, List } from '../types';
+import type { Board, Card, List, UserPerms } from '../types';
 import KanbanColumn from './KanbanColumn';
 import api from '../api/client';
 
@@ -8,88 +8,124 @@ interface Props {
   board: Board;
   onCardClick: (card: Card) => void;
   onBoardChange: (board: Board) => void;
+  userPerms?: UserPerms;
 }
 
-export default function KanbanBoard({ board, onCardClick, onBoardChange }: Props) {
+export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms }: Props) {
+  const canAddList = userPerms?.can_add_list ?? true;
   const [addingList, setAddingList] = useState(false);
   const [newListTitle, setNewListTitle] = useState('');
   const [dropOverListId, setDropOverListId] = useState<number | null>(null);
+  // Tracks which card is being dragged so KanbanCard can render dimmed
+  const [activeDragCardId, setActiveDragCardId] = useState<number | null>(null);
 
-  // Store drag state in refs to avoid stale closures
-  const draggingCardId  = useRef<number | null>(null);
+  const draggingCardId       = useRef<number | null>(null);
   const draggingCardFromList = useRef<number | null>(null);
-  const draggingListId  = useRef<number | null>(null);
+  const draggingListId       = useRef<number | null>(null);
 
   const sortedLists = [...board.lists].sort((a, b) => a.position - b.position);
 
   // ── Card drag handlers ────────────────────────────────────────────────────
   const handleCardDragStart = (e: React.DragEvent, cardId: number, fromListId: number) => {
-    draggingCardId.current = cardId;
+    draggingCardId.current       = cardId;
     draggingCardFromList.current = fromListId;
-    draggingListId.current = null;
+    draggingListId.current       = null;
     e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('type', 'card');
+    // Distinct key so columns can identify card drags during dragOver
+    e.dataTransfer.setData('card-drag', 'true');
+    setActiveDragCardId(cardId);
   };
 
-  const handleCardDragOver = (e: React.DragEvent) => {
-    e.preventDefault();
-    e.dataTransfer.dropEffect = 'move';
+  const handleCardDragEnd = () => {
+    draggingCardId.current       = null;
+    draggingCardFromList.current = null;
+    setActiveDragCardId(null);
   };
 
-  const handleCardDrop = async (e: React.DragEvent, toListId: number) => {
+  // Position-aware drop: toIndex is among non-dragging cards in the target list
+  const handleCardDrop = async (e: React.DragEvent, toListId: number, toIndex: number) => {
     e.preventDefault();
-    setDropOverListId(null);
-    if (e.dataTransfer.getData('type') !== 'card') return;
+    if (e.dataTransfer.getData('card-drag') !== 'true') return;
 
-    const cardId = draggingCardId.current;
+    const cardId     = draggingCardId.current;
     const fromListId = draggingCardFromList.current;
     if (cardId === null || fromListId === null) return;
 
-    // Move card to new list (append at end)
-    const newBoard: Board = {
-      ...board,
-      lists: board.lists.map((l) => {
-        if (l.id === fromListId) return { ...l, cards: l.cards.filter((c) => c.id !== cardId) };
-        if (l.id === toListId) {
-          const movedCard = board.lists.flatMap((x) => x.cards).find((c) => c.id === cardId);
-          if (!movedCard) return l;
-          const updated = { ...movedCard, list_id: toListId, position: l.cards.length };
-          return { ...l, cards: [...l.cards, updated] };
-        }
-        return l;
-      }),
-    };
-    onBoardChange(newBoard);
-    draggingCardId.current = null;
+    draggingCardId.current       = null;
     draggingCardFromList.current = null;
+    setActiveDragCardId(null);
 
-    // Persist
-    try {
-      const targetList = newBoard.lists.find((l) => l.id === toListId);
-      if (targetList) {
-        await api.patch(`/api/lists/${toListId}/cards/reorder`, {
-          card_ids: targetList.cards.map((c) => c.id),
+    const fromList = board.lists.find((l) => l.id === fromListId);
+    const toList   = board.lists.find((l) => l.id === toListId);
+    if (!fromList || !toList) return;
+
+    const sortedFrom = [...fromList.cards].sort((a, b) => a.position - b.position);
+    const movedCard  = sortedFrom.find((c) => c.id === cardId);
+    if (!movedCard) return;
+
+    // Cards in source list excluding the dragged card
+    const withoutCard = sortedFrom.filter((c) => c.id !== cardId);
+
+    if (fromListId === toListId) {
+      // ── Reorder within same list ──────────────────────────────────────────
+      const idx      = Math.min(toIndex, withoutCard.length);
+      const reordered = [...withoutCard];
+      reordered.splice(idx, 0, movedCard);
+      const positioned = reordered.map((c, i) => ({ ...c, position: i }));
+
+      onBoardChange({
+        ...board,
+        lists: board.lists.map((l) =>
+          l.id === fromListId ? { ...l, cards: positioned } : l
+        ),
+      });
+
+      try {
+        await api.patch(`/api/lists/${fromListId}/cards/reorder`, {
+          card_ids: positioned.map((c) => c.id),
         });
+      } catch (err) {
+        console.error('card reorder persist failed', err);
       }
-    } catch (err) {
-      console.error('card drop persist failed', err);
+    } else {
+      // ── Move to different list ────────────────────────────────────────────
+      const newFromCards = withoutCard.map((c, i) => ({ ...c, position: i }));
+      const sortedTo     = [...toList.cards].sort((a, b) => a.position - b.position);
+      const idx          = Math.min(toIndex, sortedTo.length);
+      sortedTo.splice(idx, 0, { ...movedCard, list_id: toListId });
+      const reorderedTo  = sortedTo.map((c, i) => ({ ...c, position: i }));
+
+      onBoardChange({
+        ...board,
+        lists: board.lists.map((l) => {
+          if (l.id === fromListId) return { ...l, cards: newFromCards };
+          if (l.id === toListId)   return { ...l, cards: reorderedTo };
+          return l;
+        }),
+      });
+
+      try {
+        await Promise.all([
+          api.patch(`/api/lists/${fromListId}/cards/reorder`, { card_ids: newFromCards.map((c) => c.id) }),
+          api.patch(`/api/lists/${toListId}/cards/reorder`,   { card_ids: reorderedTo.map((c)  => c.id) }),
+        ]);
+      } catch (err) {
+        console.error('card drop persist failed', err);
+      }
     }
   };
 
-  // ── List drag handlers ────────────────────────────────────────────────────
+  // ── List (column) drag handlers ───────────────────────────────────────────
   const handleColDragStart = (e: React.DragEvent, listId: number) => {
-    // Only start column drag if the card drag didn't just set up
-    if (draggingCardId.current !== null) {
-      e.preventDefault();
-      return;
-    }
-    draggingListId.current = listId;
+    if (draggingCardId.current !== null) { e.preventDefault(); return; }
+    draggingListId.current       = listId;
     e.dataTransfer.effectAllowed = 'move';
-    e.dataTransfer.setData('type', 'list');
+    e.dataTransfer.setData('list-drag', 'true');
   };
 
   const handleColDragOver = (e: React.DragEvent, listId: number) => {
-    if (e.dataTransfer.types.includes('type') && draggingListId.current !== null) {
+    // Only highlight for list drags, not card drags
+    if (e.dataTransfer.types.includes('list-drag') && draggingListId.current !== null) {
       setDropOverListId(listId);
     }
   };
@@ -97,16 +133,16 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange }: Props
   const handleColDrop = async (e: React.DragEvent, toListId: number) => {
     e.preventDefault();
     setDropOverListId(null);
-    if (e.dataTransfer.getData('type') !== 'list') return;
+    if (e.dataTransfer.getData('list-drag') !== 'true') return;
 
     const fromListId = draggingListId.current;
     draggingListId.current = null;
     if (fromListId === null || fromListId === toListId) return;
 
-    const ordered = [...sortedLists];
-    const fromIdx = ordered.findIndex((l) => l.id === fromListId);
-    const toIdx   = ordered.findIndex((l) => l.id === toListId);
-    const [moved] = ordered.splice(fromIdx, 1);
+    const ordered  = [...sortedLists];
+    const fromIdx  = ordered.findIndex((l) => l.id === fromListId);
+    const toIdx    = ordered.findIndex((l) => l.id === toListId);
+    const [moved]  = ordered.splice(fromIdx, 1);
     ordered.splice(toIdx, 0, moved);
     const reordered = ordered.map((l, i) => ({ ...l, position: i }));
 
@@ -165,35 +201,40 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange }: Props
           onListUpdated={handleListUpdated}
           onListDeleted={handleListDeleted}
           onDragStart={handleCardDragStart}
-          onDragOver={handleCardDragOver}
+          onDragEnd={handleCardDragEnd}
           onDropCard={handleCardDrop}
           onColDragStart={handleColDragStart}
           onColDragOver={handleColDragOver}
           onColDrop={handleColDrop}
           isDragOver={dropOverListId === list.id}
+          activeDragCardId={activeDragCardId}
+          canAddCard={userPerms?.can_add_card ?? true}
+          canDeleteList={userPerms?.can_delete_list ?? true}
         />
       ))}
 
       {/* Add list */}
-      {addingList ? (
-        <div className="add-list-form">
-          <input
-            className="add-list-input"
-            placeholder="List name..."
-            autoFocus
-            value={newListTitle}
-            onChange={(e) => setNewListTitle(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') handleAddList(); if (e.key === 'Escape') { setAddingList(false); setNewListTitle(''); } }}
-          />
-          <div className="add-card-actions">
-            <button className="btn-primary btn-sm" onClick={handleAddList}>Add list</button>
-            <button className="icon-btn-xs" onClick={() => { setAddingList(false); setNewListTitle(''); }}>✕</button>
+      {canAddList && (
+        addingList ? (
+          <div className="add-list-form">
+            <input
+              className="add-list-input"
+              placeholder="List name..."
+              autoFocus
+              value={newListTitle}
+              onChange={(e) => setNewListTitle(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter') handleAddList(); if (e.key === 'Escape') { setAddingList(false); setNewListTitle(''); } }}
+            />
+            <div className="add-card-actions">
+              <button className="btn-primary btn-sm" onClick={handleAddList}>Add list</button>
+              <button className="icon-btn-xs" onClick={() => { setAddingList(false); setNewListTitle(''); }}>✕</button>
+            </div>
           </div>
-        </div>
-      ) : (
-        <button className="add-list-btn" onClick={() => setAddingList(true)}>
-          <Plus size={16} /> Add a list
-        </button>
+        ) : (
+          <button className="add-list-btn" onClick={() => setAddingList(true)}>
+            <Plus size={16} /> Add a list
+          </button>
+        )
       )}
     </div>
   );

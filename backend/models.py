@@ -24,6 +24,9 @@ class User(Base):
     full_name       = Column(String(100), nullable=False)
     hashed_password = Column(Text, nullable=False)
     avatar_color    = Column(String(20),  default="#7c3aed")
+    is_admin          = Column(Boolean, nullable=False, default=False)
+    unlimited_invites = Column(Boolean, nullable=False, default=False)
+    is_active         = Column(Boolean, nullable=False, default=True)
     created_at      = Column(DateTime(timezone=True), default=datetime.utcnow)
     boards          = relationship("Board", back_populates="owner")
     board_memberships = relationship("BoardMember", back_populates="user", cascade="all, delete-orphan")
@@ -34,14 +37,16 @@ class Board(Base):
     id          = Column(BigInteger, primary_key=True, index=True)
     title       = Column(String(100), nullable=False)
     description = Column(Text, default="")
-    color       = Column(String(20), default="#7c3aed")
-    owner_id    = Column(BigInteger, ForeignKey("users.id"), nullable=False)
+    color           = Column(String(20), default="#7c3aed")
+    cover_image_url = Column(Text, nullable=True)
+    owner_id        = Column(BigInteger, ForeignKey("users.id"), nullable=False)
     created_at  = Column(DateTime(timezone=True), default=datetime.utcnow)
     owner       = relationship("User", back_populates="boards")
     lists       = relationship("List",  back_populates="board", order_by="List.position",  cascade="all, delete-orphan")
     labels      = relationship("Label", back_populates="board", cascade="all, delete-orphan")
     members     = relationship("BoardMember", back_populates="board", cascade="all, delete-orphan")
     invites     = relationship("BoardInvite", back_populates="board", cascade="all, delete-orphan")
+    permissions = relationship("BoardPermission", back_populates="board", cascade="all, delete-orphan")
 
 
 class BoardMember(Base):
@@ -128,6 +133,25 @@ class Comment(Base):
     updated_at = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
     card       = relationship("Card", back_populates="comments")
     author     = relationship("User")
+
+
+class BoardPermission(Base):
+    __tablename__ = "board_permissions"
+    __table_args__ = (
+        CheckConstraint("role IN ('admin', 'member')", name="board_permissions_role_check"),
+    )
+    id               = Column(BigInteger, primary_key=True, index=True)
+    board_id         = Column(BigInteger, ForeignKey("boards.id", ondelete="CASCADE"), nullable=False)
+    role             = Column(String(20), nullable=False)
+    can_add_list     = Column(Boolean, default=True, nullable=False)
+    can_delete_list  = Column(Boolean, default=False, nullable=False)
+    can_add_card     = Column(Boolean, default=True, nullable=False)
+    can_delete_card  = Column(Boolean, default=False, nullable=False)
+    can_edit_card       = Column(Boolean, default=True,  nullable=False)
+    can_assign_members  = Column(Boolean, default=False, nullable=False)
+    can_manage_labels   = Column(Boolean, default=False, nullable=False)
+    can_manage_members  = Column(Boolean, default=False, nullable=False)
+    board = relationship("Board", back_populates="permissions")
 
 
 class Attachment(Base):

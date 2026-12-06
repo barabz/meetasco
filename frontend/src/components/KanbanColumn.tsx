@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useRef, useState, useEffect } from 'react';
 import { Plus, Pencil, Trash2, X } from 'lucide-react';
 import type { List, Card } from '../types';
 import KanbanCard from './KanbanCard';
@@ -11,24 +11,81 @@ interface Props {
   onListUpdated: (list: List) => void;
   onListDeleted: (listId: number) => void;
   onDragStart: (e: React.DragEvent, cardId: number, fromListId: number) => void;
-  onDragOver: (e: React.DragEvent) => void;
-  onDropCard: (e: React.DragEvent, toListId: number) => void;
+  onDragEnd: () => void;
+  onDropCard: (e: React.DragEvent, toListId: number, toIndex: number) => void;
   onColDragStart: (e: React.DragEvent, listId: number) => void;
   onColDragOver: (e: React.DragEvent, listId: number) => void;
   onColDrop: (e: React.DragEvent, listId: number) => void;
   isDragOver: boolean;
+  activeDragCardId: number | null;
+  canAddCard?: boolean;
+  canDeleteList?: boolean;
 }
 
 export default function KanbanColumn({
   list, onCardClick, onCardAdded, onListUpdated, onListDeleted,
-  onDragStart, onDragOver, onDropCard,
+  onDragStart, onDragEnd, onDropCard,
   onColDragStart, onColDragOver, onColDrop,
-  isDragOver,
+  isDragOver, activeDragCardId, canAddCard = true, canDeleteList = true,
 }: Props) {
   const [addingCard, setAddingCard] = useState(false);
   const [newCardTitle, setNewCardTitle] = useState('');
   const [editingTitle, setEditingTitle] = useState(false);
   const [listTitle, setListTitle] = useState(list.title);
+  const [ghostIndex, setGhostIndex] = useState<number | null>(null);
+  const cardsRef = useRef<HTMLDivElement>(null);
+
+  // Clear ghost when drag ends globally
+  useEffect(() => {
+    if (activeDragCardId === null) setGhostIndex(null);
+  }, [activeDragCardId]);
+
+  const sortedCards = [...list.cards].sort((a, b) => a.position - b.position);
+
+  // Compute insertion index from mouse Y, excluding the dragging card's element
+  const getInsertIndex = (e: React.DragEvent): number => {
+    if (!cardsRef.current) return sortedCards.length;
+    const cardEls = Array.from(
+      cardsRef.current.querySelectorAll<HTMLElement>('.kanban-card:not(.is-dragging)')
+    );
+    for (let i = 0; i < cardEls.length; i++) {
+      const rect = cardEls[i].getBoundingClientRect();
+      if (e.clientY < rect.top + rect.height / 2) return i;
+    }
+    return cardEls.length;
+  };
+
+  // Render cards interleaved with ghost placeholder
+  const renderCards = () => {
+    const nodes: React.ReactNode[] = [];
+    let nonDragIdx = 0;
+
+    for (const card of sortedCards) {
+      const dragging = card.id === activeDragCardId;
+      // Insert ghost before this non-dragging card if index matches
+      if (!dragging && ghostIndex === nonDragIdx) {
+        nodes.push(<div key="ghost" className="card-ghost" />);
+      }
+      nodes.push(
+        <KanbanCard
+          key={card.id}
+          card={card}
+          isDragging={dragging}
+          onClick={() => onCardClick(card)}
+          onDragStart={onDragStart}
+          onDragEnd={onDragEnd}
+        />
+      );
+      if (!dragging) nonDragIdx++;
+    }
+
+    // Ghost at end (after all non-dragging cards)
+    if (ghostIndex !== null && ghostIndex >= nonDragIdx) {
+      nodes.push(<div key="ghost" className="card-ghost" />);
+    }
+
+    return nodes;
+  };
 
   const handleAddCard = async () => {
     if (!newCardTitle.trim()) return;
@@ -62,8 +119,6 @@ export default function KanbanColumn({
     }
   };
 
-  const sortedCards = [...list.cards].sort((a, b) => a.position - b.position);
-
   return (
     <div
       className={`kanban-column${isDragOver ? ' col-drop-target' : ''}`}
@@ -95,51 +150,65 @@ export default function KanbanColumn({
           <button className="icon-btn-xs" onClick={() => setEditingTitle(true)} title="Rename">
             <Pencil size={12} />
           </button>
-          <button className="icon-btn-xs danger" onClick={handleDeleteList} title="Delete">
-            <Trash2 size={12} />
-          </button>
+          {canDeleteList && (
+            <button className="icon-btn-xs danger" onClick={handleDeleteList} title="Delete">
+              <Trash2 size={12} />
+            </button>
+          )}
         </div>
       </div>
 
       {/* Cards drop zone */}
       <div
+        ref={cardsRef}
         className="column-cards"
-        onDragOver={(e) => { e.preventDefault(); onDragOver(e); }}
-        onDrop={(e) => { e.stopPropagation(); onDropCard(e, list.id); }}
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes('card-drag')) {
+            e.preventDefault();
+            e.stopPropagation();
+            setGhostIndex(getInsertIndex(e));
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!cardsRef.current?.contains(e.relatedTarget as Node)) {
+            setGhostIndex(null);
+          }
+        }}
+        onDrop={(e) => {
+          e.stopPropagation();
+          const idx = ghostIndex ?? sortedCards.filter(c => c.id !== activeDragCardId).length;
+          setGhostIndex(null);
+          onDropCard(e, list.id, idx);
+        }}
       >
-        {sortedCards.map((card) => (
-          <KanbanCard
-            key={card.id}
-            card={card}
-            onClick={() => onCardClick(card)}
-            onDragStart={onDragStart}
-          />
-        ))}
+        {renderCards()}
       </div>
 
       {/* Add card */}
-      {addingCard ? (
-        <div className="add-card-form">
-          <textarea
-            className="add-card-input"
-            placeholder="Card title..."
-            rows={2}
-            autoFocus
-            value={newCardTitle}
-            onChange={(e) => setNewCardTitle(e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAddCard(); } if (e.key === 'Escape') { setAddingCard(false); setNewCardTitle(''); } }}
-          />
-          <div className="add-card-actions">
-            <button className="btn-primary btn-sm" onClick={handleAddCard}>Add card</button>
-            <button className="icon-btn-xs" onClick={() => { setAddingCard(false); setNewCardTitle(''); }}>
-              <X size={16} />
-            </button>
+      {canAddCard && (
+        addingCard ? (
+          <div className="add-card-form">
+            <textarea
+              className="add-card-input"
+              placeholder="Card title..."
+              rows={2}
+              autoFocus
+              value={newCardTitle}
+              onChange={(e) => setNewCardTitle(e.target.value)}
+              onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAddCard(); } if (e.key === 'Escape') { setAddingCard(false); setNewCardTitle(''); } }}
+            />
+            <div className="add-card-actions">
+              <button className="btn-primary btn-sm" onClick={handleAddCard}>Add card</button>
+              <button className="icon-btn-xs" onClick={() => { setAddingCard(false); setNewCardTitle(''); }}>
+                <X size={16} />
+              </button>
+            </div>
           </div>
-        </div>
-      ) : (
-        <button className="add-card-btn" onClick={() => setAddingCard(true)}>
-          <Plus size={14} /> Add a card
-        </button>
+        ) : (
+          <button className="add-card-btn" onClick={() => setAddingCard(true)}>
+            <Plus size={14} /> Add a card
+          </button>
+        )
       )}
     </div>
   );

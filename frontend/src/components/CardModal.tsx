@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { X, Trash2, Check, MessageSquare, Send, Pencil, Paperclip, Download, Plus, Search, Tag } from 'lucide-react';
-import type { Card, User, List, Label, Comment, Attachment } from '../types';
+import { X, Trash2, Check, MessageSquare, Send, Pencil, Paperclip, Download, Plus, Search, Tag, Lock } from 'lucide-react';
+import type { Card, User, List, Label, Comment, Attachment, UserPerms } from '../types';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/client';
 import { format, parseISO } from 'date-fns';
@@ -10,6 +10,7 @@ interface Props {
   lists: List[];
   users: User[];
   boardLabels: Label[];
+  userPerms?: UserPerms;
   onClose: () => void;
   onUpdated: (card: Card) => void;
   onDeleted: (cardId: number) => void;
@@ -51,8 +52,22 @@ function parseDeadline(dl: string | null) {
   return { date: d, time: t };
 }
 
-export default function CardModal({ card, lists, users, boardLabels, onClose, onUpdated, onDeleted, onLabelsChanged }: Props) {
+export default function CardModal({ card, lists, users, boardLabels, userPerms, onClose, onUpdated, onDeleted, onLabelsChanged }: Props) {
   const { user: me } = useAuth();
+
+  // Resolved permissions (default full access when not provided)
+  const canEditCard      = userPerms?.can_edit_card      ?? true;
+  const canManageLabels  = userPerms?.can_manage_labels  ?? true;
+  const canAssignMembers = userPerms?.can_assign_members ?? true;
+  const canDeleteCard    = userPerms?.can_delete_card    ?? true;
+
+  // Toast for permission denials
+  const [permDenied, setPermDenied] = useState('');
+  const denyPerm = (msg: string) => {
+    setPermDenied(msg);
+    setTimeout(() => setPermDenied(''), 3000);
+  };
+
   const [title, setTitle]         = useState(card.title);
   const [desc, setDesc]           = useState(card.description);
   const init = parseDeadline(card.deadline);
@@ -263,6 +278,16 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
     setAttachments((prev) => prev.filter((a) => a.id !== id));
   };
 
+  const handleDownloadAttachment = async (id: number, filename: string) => {
+    const { data } = await api.get(`/api/attachments/${id}/download`, { responseType: 'blob' });
+    const url = URL.createObjectURL(data);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    a.click();
+    URL.revokeObjectURL(url);
+  };
+
   const activeLabels = allLabels.filter((l) => cardLabelIds.includes(l.id));
 
   return (
@@ -272,12 +297,23 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
         {/* ── Header ── */}
         <div className="modal-header">
           <input
-            className="modal-title-input"
+            className={`modal-title-input${!canEditCard ? ' modal-title-input--readonly' : ''}`}
             value={title}
-            onChange={(e) => setTitle(e.target.value)}
+            readOnly={!canEditCard}
+            onChange={canEditCard ? (e) => setTitle(e.target.value) : undefined}
+            onClick={!canEditCard ? () => denyPerm("You don't have permission to edit cards") : undefined}
+            title={!canEditCard ? "You don't have permission to edit cards" : undefined}
           />
           <button className="icon-btn" onClick={onClose}><X size={18} /></button>
         </div>
+
+        {/* ── Permission denied toast ── */}
+        {permDenied && (
+          <div className="perm-denied-toast">
+            <Lock size={13} />
+            {permDenied}
+          </div>
+        )}
 
         <div className="modal-body">
 
@@ -295,16 +331,18 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
                   className="modal-input deadline-date-input"
                   value={deadlineDate}
                   min={TODAY_DATE}
-                  onChange={(e) => setDeadlineDate(e.target.value)}
+                  disabled={!canEditCard}
+                  onChange={canEditCard ? (e) => setDeadlineDate(e.target.value) : undefined}
+                  onClick={!canEditCard ? () => denyPerm("You don't have permission to edit cards") : undefined}
                 />
                 <input
                   type="time"
                   className="modal-input deadline-time-input"
                   value={deadlineTime}
-                  disabled={!deadlineDate}
-                  onChange={(e) => setDeadlineTime(e.target.value)}
+                  disabled={!deadlineDate || !canEditCard}
+                  onChange={canEditCard ? (e) => setDeadlineTime(e.target.value) : undefined}
                 />
-                {deadlineDate && (
+                {deadlineDate && canEditCard && (
                   <button
                     className="deadline-clear-btn"
                     title="Clear deadline"
@@ -333,8 +371,8 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
                   })}
                   <button
                     className="member-add-btn"
-                    onClick={() => setShowMemberPicker((v) => !v)}
-                    title="Add member"
+                    onClick={() => canAssignMembers ? setShowMemberPicker((v) => !v) : denyPerm("You don't have permission to assign members")}
+                    title={canAssignMembers ? "Add member" : "No permission"}
                   >
                     <Plus size={14} />
                   </button>
@@ -401,8 +439,11 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
                 ))}
                 <button
                   className="label-pill-add"
-                  onClick={() => { setShowLabelDropdown((v) => !v); setShowCreateLabel(false); setEditingLabel(null); }}
-                  title="Edit labels"
+                  onClick={() => {
+                    if (!canManageLabels) { denyPerm("You don't have permission to manage labels"); return; }
+                    setShowLabelDropdown((v) => !v); setShowCreateLabel(false); setEditingLabel(null);
+                  }}
+                  title={canManageLabels ? "Edit labels" : "No permission"}
                 >
                   <Plus size={13} />
                 </button>
@@ -512,9 +553,9 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
                       <span className="attachment-meta">{formatBytes(a.file_size)} · {format(parseISO(a.created_at), 'MMM d')}</span>
                     </div>
                     <div className="attachment-actions">
-                      <a href={`http://localhost:8000/api/attachments/${a.id}/download`} className="attachment-btn" title="Download" target="_blank" rel="noreferrer">
+                      <button className="attachment-btn" title="Download" onClick={() => handleDownloadAttachment(a.id, a.filename)}>
                         <Download size={13} />
-                      </a>
+                      </button>
                       <button className="attachment-btn danger" title="Delete" onClick={() => handleDeleteAttachment(a.id)}>
                         <Trash2 size={13} />
                       </button>
@@ -530,9 +571,11 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
               <textarea
                 className="modal-textarea"
                 rows={8}
-                placeholder="Add a description…"
+                placeholder={canEditCard ? "Add a description…" : "No permission to edit"}
                 value={desc}
-                onChange={(e) => setDesc(e.target.value)}
+                readOnly={!canEditCard}
+                onChange={canEditCard ? (e) => setDesc(e.target.value) : undefined}
+                onClick={!canEditCard ? () => denyPerm("You don't have permission to edit cards") : undefined}
               />
             </div>
           </div>
@@ -624,12 +667,20 @@ export default function CardModal({ card, lists, users, boardLabels, onClose, on
 
         {/* ── Footer ── */}
         <div className="modal-footer">
-          <button className="btn-danger btn-sm" onClick={handleDelete}>
-            <Trash2 size={14} /> Delete card
-          </button>
-          <button className="btn-primary btn-sm" onClick={handleSave} disabled={saving}>
-            {saving ? 'Saving…' : 'Save changes'}
-          </button>
+          {canDeleteCard ? (
+            <button className="btn-danger btn-sm" onClick={handleDelete}>
+              <Trash2 size={14} /> Delete card
+            </button>
+          ) : (
+            <span />
+          )}
+          {canEditCard ? (
+            <button className="btn-primary btn-sm" onClick={handleSave} disabled={saving}>
+              {saving ? 'Saving…' : 'Save changes'}
+            </button>
+          ) : (
+            <span className="perm-readonly-badge"><Lock size={12} /> Read-only</span>
+          )}
         </div>
       </div>
     </div>
