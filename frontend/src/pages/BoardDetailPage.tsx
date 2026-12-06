@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive } from 'lucide-react';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images } from 'lucide-react';
 import type { Board, Card, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import api from '../api/client';
 import Layout from '../components/Layout';
@@ -10,6 +10,7 @@ import PermissionsModal from '../components/PermissionsModal';
 import PriorityManager from '../components/PriorityManager';
 import ActivityFeed from '../components/ActivityFeed';
 import ArchivePanel from '../components/ArchivePanel';
+import MediaPanel from '../components/MediaPanel';
 import BoardToolbar, { emptyFilters, buildCardFilter, filtersActive } from '../components/BoardToolbar';
 import type { BoardFilters } from '../components/BoardToolbar';
 import { trackBoardView } from './HomePage';
@@ -72,7 +73,7 @@ export default function BoardDetailPage() {
   const [permissions, setPermissions] = useState<BoardPermission[]>([]);
   const [myRole, setMyRole] = useState<string>('member');
   const [filters, setFilters] = useState<BoardFilters>(emptyFilters);
-  const [tool, setTool] = useState<'priorities' | 'activity' | 'archive' | null>(null);
+  const [tool, setTool] = useState<'priorities' | 'activity' | 'archive' | 'media' | null>(null);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
   const toolsRef = useRef<HTMLDivElement>(null);
@@ -88,7 +89,7 @@ export default function BoardDetailPage() {
   const isOwner = board ? board.owner_id === currentUser?.id : false;
 
   const userPerms: UserPerms = (() => {
-    if (!currentUser) return FULL_PERMS;
+    if (!currentUser || currentUser.is_admin) return FULL_PERMS;
     if (myRole === 'owner' || myRole === 'admin') return FULL_PERMS;
     const perm = permissions.find(p => p.role === 'member');
     if (!perm) return FULL_PERMS;
@@ -325,6 +326,19 @@ export default function BoardDetailPage() {
 
   const boardFull = quota !== null && quota.limit !== null && quota.used >= quota.limit;
 
+  const [requestState, setRequestState] = useState<'idle' | 'sending' | 'sent'>('idle');
+  const requestMoreRoom = async () => {
+    setRequestState('sending');
+    try {
+      await api.post('/api/limit-requests', { board_id: Number(id), message: `Board is at its limit of ${quota?.limit} collaborators.` });
+      setRequestState('sent');
+    } catch (e) {
+      const status = (e as { response?: { status?: number } })?.response?.status;
+      if (status === 409) setRequestState('sent');
+      else { setRequestState('idle'); setInviteError((e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || 'Could not send the request.'); }
+    }
+  };
+
   const revokeInvite = async (inviteId: number) => {
     await api.delete(`/api/boards/${id}/invites/${inviteId}`);
     setInvites((prev) => prev.map((inv) => inv.id === inviteId ? { ...inv, is_active: false } : inv));
@@ -342,7 +356,7 @@ export default function BoardDetailPage() {
     setBoard(data);
   };
 
-  const openTool = async (t: 'priorities' | 'activity' | 'archive') => {
+  const openTool = async (t: 'priorities' | 'activity' | 'archive' | 'media') => {
     const next = tool === t ? null : t;
     setTool(next);
     if (next === 'activity') {
@@ -477,7 +491,16 @@ export default function BoardDetailPage() {
                         </div>
                       )}
                       {boardFull && (
-                        <p className="collab-quota-note">Limit reached. Ask a system admin for unlimited invites.</p>
+                        <div className="collab-quota-note">
+                          <p>Limit reached. Invites and members share one limit; a system admin can raise it.</p>
+                          {isOwner && (
+                            requestState === 'sent'
+                              ? <span className="collab-request-sent">Request sent. You'll be notified.</span>
+                              : <button className="btn-primary btn-sm" onClick={requestMoreRoom} disabled={requestState === 'sending'}>
+                                  {requestState === 'sending' ? 'Sending…' : 'Request more room'}
+                                </button>
+                          )}
+                        </div>
                       )}
                     </div>
                   )}
@@ -540,6 +563,9 @@ export default function BoardDetailPage() {
               <button className={`board-members-link${tool === 'activity' ? ' board-members-link--active' : ''}`} onClick={() => openTool('activity')}>
                 <History size={15} /> Activity
               </button>
+              <button className={`board-members-link${tool === 'media' ? ' board-members-link--active' : ''}`} onClick={() => openTool('media')}>
+                <Images size={15} /> Media
+              </button>
               <button className={`board-members-link${tool === 'archive' ? ' board-members-link--active' : ''}`} onClick={() => openTool('archive')}>
                 <Archive size={15} /> Archive
               </button>
@@ -548,7 +574,7 @@ export default function BoardDetailPage() {
                 <div className={`board-panel tool-panel tool-panel--${tool}`}>
                   <div className="board-panel-header">
                     <span className="board-panel-title">
-                      {tool === 'priorities' ? 'Priorities' : tool === 'activity' ? 'Audit trail' : 'Archived items'}
+                      {tool === 'priorities' ? 'Priorities' : tool === 'activity' ? 'Audit trail' : tool === 'media' ? 'Media & files' : 'Archived items'}
                     </span>
                     <button className="btn-ghost btn-icon" onClick={() => setTool(null)} aria-label="Close"><X size={14} /></button>
                   </div>
@@ -563,6 +589,12 @@ export default function BoardDetailPage() {
                     )}
                     {tool === 'activity' && (
                       activityLoading ? <p className="panel-empty">Loading…</p> : <ActivityFeed items={activity} />
+                    )}
+                    {tool === 'media' && (
+                      <MediaPanel boardId={board.id} onOpenCard={(cid) => {
+                        const c = board.lists.flatMap((l) => l.cards).find((x) => x.id === cid);
+                        if (c) { setSelectedCard(c); setTool(null); }
+                      }} />
                     )}
                     {tool === 'archive' && (
                       <ArchivePanel

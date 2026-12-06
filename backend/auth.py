@@ -31,6 +31,11 @@ def create_access_token(data: dict, expires_delta: Optional[timedelta] = None) -
     return jwt.encode(to_encode, SECRET_KEY, algorithm=ALGORITHM)
 
 
+def token_for(user: models.User, **extra) -> str:
+    """Token carrying the user's session version so 'sign out everywhere' can revoke it."""
+    return create_access_token({"sub": str(user.id), "tv": user.token_version or 0, **extra})
+
+
 def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(get_db)) -> models.User:
     credentials_exc = HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -48,12 +53,23 @@ def get_current_user(token: str = Depends(oauth2_scheme), db: Session = Depends(
     user = db.query(models.User).filter(models.User.id == int(user_id)).first()
     if user is None:
         raise credentials_exc
+    if int(payload.get("tv", 0)) != (user.token_version or 0):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Session ended. Please sign in again.",
+                            headers={"WWW-Authenticate": "Bearer"})
     if not user.is_active:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="Account suspended")
     return user
 
 
 def get_current_admin(user: models.User = Depends(get_current_user)) -> models.User:
+    """Full system admin (can change things)."""
     if not user.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="System admin access required")
+    return user
+
+
+def get_admin_viewer(user: models.User = Depends(get_current_user)) -> models.User:
+    """Read-only access to the admin console: full admins and support admins."""
+    if not (user.is_admin or user.is_support):
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="System admin access required")
     return user

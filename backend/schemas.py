@@ -25,6 +25,8 @@ class UserOut(BaseModel):
     is_admin: bool = False
     unlimited_invites: bool = False
     is_active: bool = True
+    is_support: bool = False
+    collaborator_limit: Optional[int] = None
     created_at: datetime
     model_config = {"from_attributes": True}
 
@@ -92,12 +94,18 @@ class CollaboratorQuota(BaseModel):
 class AdminUserOut(UserOut):
     owned_boards: int = 0
     joined_boards: int = 0
+    effective_limit: Optional[int] = None   # None = unlimited
+    last_login_at: Optional[datetime] = None
 
 
 class AdminUserUpdate(BaseModel):
+    full_name: Optional[str] = None
+    email: Optional[str] = None
     is_admin: Optional[bool] = None
+    is_support: Optional[bool] = None
     unlimited_invites: Optional[bool] = None
     is_active: Optional[bool] = None
+    collaborator_limit: Optional[int] = None   # send null to go back to the system default
 
 
 class AdminPasswordReset(BaseModel):
@@ -114,6 +122,7 @@ class AdminBoardOut(BaseModel):
     lists: int
     cards: int
     created_at: datetime
+    is_archived: bool = False
 
 
 class AdminStats(BaseModel):
@@ -128,6 +137,11 @@ class AdminStats(BaseModel):
     overdue_cards: int
     active_invites: int
     boards_at_limit: int
+    support_admins: int = 0
+    archived_boards: int = 0
+    pending_requests: int = 0
+    storage_bytes: int = 0
+    default_limit: int = 20
 
 
 # ── Label ─────────────────────────────────────────────────────────────────────

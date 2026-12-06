@@ -17,7 +17,7 @@ function ProtectedRoute({ children }: { children: React.ReactNode }) {
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, user } = useAuth();
   if (!isAuthenticated) return <Navigate to="/login" replace />;
-  return user?.is_admin ? <>{children}</> : <Navigate to="/" replace />;
+  return user?.is_admin || user?.is_support ? <>{children}</> : <Navigate to="/" replace />;
 }
 
 function AppRoutes() {

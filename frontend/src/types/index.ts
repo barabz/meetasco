@@ -7,6 +7,8 @@ export interface User {
   is_admin?: boolean;
   unlimited_invites?: boolean;
   is_active?: boolean;
+  is_support?: boolean;
+  collaborator_limit?: number | null;
   created_at: string;
 }
 
