@@ -40,6 +40,8 @@ class Board(Base):
     color           = Column(String(20), default="#7c3aed")
     cover_image_url = Column(Text, nullable=True)
     owner_id        = Column(BigInteger, ForeignKey("users.id"), nullable=False)
+    is_archived     = Column(Boolean, nullable=False, default=False)
+    archived_at     = Column(DateTime(timezone=True), nullable=True)
     created_at  = Column(DateTime(timezone=True), default=datetime.utcnow)
     owner       = relationship("User", back_populates="boards")
     lists       = relationship("List",  back_populates="board", order_by="List.position",  cascade="all, delete-orphan")
@@ -47,6 +49,7 @@ class Board(Base):
     members     = relationship("BoardMember", back_populates="board", cascade="all, delete-orphan")
     invites     = relationship("BoardInvite", back_populates="board", cascade="all, delete-orphan")
     permissions = relationship("BoardPermission", back_populates="board", cascade="all, delete-orphan")
+    priorities  = relationship("Priority", back_populates="board", order_by="Priority.position", cascade="all, delete-orphan")
 
 
 class BoardMember(Base):
@@ -90,6 +93,8 @@ class List(Base):
     title      = Column(String(100), nullable=False)
     position   = Column(Integer, default=0)
     board_id   = Column(BigInteger, ForeignKey("boards.id"), nullable=False)
+    is_archived = Column(Boolean, nullable=False, default=False)
+    archived_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
     board      = relationship("Board", back_populates="lists")
     cards      = relationship("Card", back_populates="list", order_by="Card.position", cascade="all, delete-orphan")
@@ -104,13 +109,28 @@ class Card(Base):
     is_completed = Column(Boolean, default=False)
     position     = Column(Integer, default=0)
     list_id      = Column(BigInteger, ForeignKey("lists.id"), nullable=False)
+    start_date   = Column(DateTime(timezone=True), nullable=True)
+    priority_id  = Column(BigInteger, ForeignKey("priorities.id", ondelete="SET NULL"), nullable=True)
+    cover_color  = Column(String(20), nullable=True)
+    is_archived  = Column(Boolean, nullable=False, default=False)
+    archived_at  = Column(DateTime(timezone=True), nullable=True)
     created_at   = Column(DateTime(timezone=True), default=datetime.utcnow)
     updated_at   = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
     list        = relationship("List", back_populates="cards")
+    priority    = relationship("Priority", lazy="joined")
+    checklists  = relationship("Checklist", back_populates="card", order_by="Checklist.position", cascade="all, delete-orphan", lazy="selectin")
     labels      = relationship("Label",  secondary=card_labels, back_populates="cards",   lazy="selectin")
     members     = relationship("User",   secondary=card_members,                           lazy="selectin")
-    comments    = relationship("Comment",    back_populates="card", order_by="Comment.created_at",    cascade="all, delete-orphan")
-    attachments = relationship("Attachment", back_populates="card", order_by="Attachment.created_at", cascade="all, delete-orphan")
+    comments    = relationship("Comment",    back_populates="card", order_by="Comment.created_at",    cascade="all, delete-orphan", lazy="selectin")
+    attachments = relationship("Attachment", back_populates="card", order_by="Attachment.created_at", cascade="all, delete-orphan", lazy="selectin")
+
+    @property
+    def comment_count(self) -> int:
+        return len(self.comments)
+
+    @property
+    def attachment_count(self) -> int:
+        return len(self.attachments)
 
 
 class Label(Base):
@@ -166,3 +186,63 @@ class Attachment(Base):
     created_at   = Column(DateTime(timezone=True), default=datetime.utcnow)
     card         = relationship("Card", back_populates="attachments")
     uploader     = relationship("User")
+
+
+class Priority(Base):
+    """Board-scoped, user-defined priority levels (add / rename / delete)."""
+    __tablename__ = "priorities"
+    id       = Column(BigInteger, primary_key=True, index=True)
+    name     = Column(String(40), nullable=False)
+    color    = Column(String(20), nullable=False)
+    position = Column(Integer, default=0)
+    board_id = Column(BigInteger, ForeignKey("boards.id", ondelete="CASCADE"), nullable=False)
+    board    = relationship("Board", back_populates="priorities")
+
+
+class Checklist(Base):
+    __tablename__ = "checklists"
+    id       = Column(BigInteger, primary_key=True, index=True)
+    title    = Column(String(100), nullable=False, default="Checklist")
+    position = Column(Integer, default=0)
+    card_id  = Column(BigInteger, ForeignKey("cards.id", ondelete="CASCADE"), nullable=False)
+    card     = relationship("Card", back_populates="checklists")
+    items    = relationship("ChecklistItem", back_populates="checklist", order_by="ChecklistItem.position", cascade="all, delete-orphan", lazy="selectin")
+
+
+class ChecklistItem(Base):
+    __tablename__ = "checklist_items"
+    id           = Column(BigInteger, primary_key=True, index=True)
+    text         = Column(String(300), nullable=False)
+    is_done      = Column(Boolean, nullable=False, default=False)
+    position     = Column(Integer, default=0)
+    checklist_id = Column(BigInteger, ForeignKey("checklists.id", ondelete="CASCADE"), nullable=False)
+    checklist    = relationship("Checklist", back_populates="items")
+
+
+class Activity(Base):
+    """Audit trail. Titles are copied in so entries stay readable after the entity is deleted."""
+    __tablename__ = "activities"
+    id           = Column(BigInteger, primary_key=True, index=True)
+    board_id     = Column(BigInteger, ForeignKey("boards.id", ondelete="CASCADE"), nullable=True, index=True)
+    user_id      = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    action       = Column(String(50), nullable=False)
+    entity_type  = Column(String(20), nullable=False)
+    entity_id    = Column(BigInteger, nullable=True)
+    entity_title = Column(String(200), default="")
+    card_id      = Column(BigInteger, nullable=True, index=True)
+    details      = Column(Text, default="")
+    created_at   = Column(DateTime(timezone=True), default=datetime.utcnow, index=True)
+    user         = relationship("User", lazy="joined")
+
+
+class Notification(Base):
+    __tablename__ = "notifications"
+    id         = Column(BigInteger, primary_key=True, index=True)
+    user_id    = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    type       = Column(String(30), nullable=False)
+    message    = Column(Text, nullable=False)
+    board_id   = Column(BigInteger, nullable=True)
+    card_id    = Column(BigInteger, nullable=True)
+    key        = Column(String(100), nullable=True, index=True)
+    is_read    = Column(Boolean, nullable=False, default=False)
+    created_at = Column(DateTime(timezone=True), default=datetime.utcnow)

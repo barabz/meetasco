@@ -1,6 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Plus, X, Clock, Star } from 'lucide-react';
+import { Plus, X, Clock, Star, Archive, RotateCcw } from 'lucide-react';
 import api from '../api/client';
 import type { BoardSummary } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -54,6 +54,23 @@ export default function HomePage() {
   const [form, setForm] = useState({ title: '', description: '', color: '#D97757' });
   const [creating, setCreating] = useState(false);
   const [recentIds, setRecentIds] = useState<number[]>([]);
+  const [showArchived, setShowArchived] = useState(false);
+  const [archived, setArchived] = useState<BoardSummary[] | null>(null);
+
+  const toggleArchived = async () => {
+    const next = !showArchived;
+    setShowArchived(next);
+    if (next) {
+      const { data } = await api.get<BoardSummary[]>('/api/boards?archived=true');
+      setArchived(data);
+    }
+  };
+
+  const restoreBoard = async (b: BoardSummary) => {
+    const { data } = await api.post<BoardSummary>(`/api/boards/${b.id}/restore`);
+    setArchived((prev) => (prev ?? []).filter((x) => x.id !== b.id));
+    setBoards((prev) => [...prev, data]);
+  };
 
   useEffect(() => {
     setRecentIds(getRecentBoards().map((b) => b.id));
@@ -170,6 +187,34 @@ export default function HomePage() {
             <BoardGrid boards={ownBoards} onNavigate={handleNavigate} />
           </section>
         )}
+
+        {/* Archived boards */}
+        <section className="home-section">
+          <button className="archived-toggle" onClick={toggleArchived} aria-expanded={showArchived}>
+            <Archive size={15} /> {showArchived ? 'Hide archived boards' : 'Show archived boards'}
+          </button>
+          {showArchived && (
+            archived === null ? <p className="panel-empty">Loading…</p>
+            : archived.length === 0 ? <p className="panel-empty">No archived boards.</p>
+            : (
+              <div className="boards-grid" style={{ marginTop: 12 }}>
+                {archived.map((b) => (
+                  <div key={b.id} className="board-card board-card--archived">
+                    <div className="board-card-accent" style={{ background: b.color }} />
+                    <div className="board-card-body">
+                      <h3 className="board-card-title">{b.title}</h3>
+                      {b.owner_id === user?.id && (
+                        <button className="btn-ghost btn-sm" onClick={() => restoreBoard(b)}>
+                          <RotateCcw size={13} /> Restore
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )
+          )}
+        </section>
       </div>
     </Layout>
   );

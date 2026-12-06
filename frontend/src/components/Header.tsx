@@ -4,6 +4,7 @@ import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import Avatar from './Avatar';
+import NotificationBell from './NotificationBell';
 
 export default function Header() {
   const { user, logout } = useAuth();
@@ -53,6 +54,8 @@ export default function Header() {
           </button>
         )}
       </div>
+
+      <NotificationBell />
 
       {/* Theme toggle */}
       <button

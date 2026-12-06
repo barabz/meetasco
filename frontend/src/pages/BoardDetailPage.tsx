@@ -1,12 +1,17 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings } from 'lucide-react';
-import type { Board, Card, User, BoardPermission, UserPerms } from '../types';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive } from 'lucide-react';
+import type { Board, Card, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import api from '../api/client';
 import Layout from '../components/Layout';
 import KanbanBoard from '../components/KanbanBoard';
 import CardModal from '../components/CardModal';
 import PermissionsModal from '../components/PermissionsModal';
+import PriorityManager from '../components/PriorityManager';
+import ActivityFeed from '../components/ActivityFeed';
+import ArchivePanel from '../components/ArchivePanel';
+import BoardToolbar, { emptyFilters, buildCardFilter, filtersActive } from '../components/BoardToolbar';
+import type { BoardFilters } from '../components/BoardToolbar';
 import { trackBoardView } from './HomePage';
 import { useWebSocket } from '../hooks/useWebSocket';
 import type { WsMessage } from '../hooks/useWebSocket';
@@ -66,6 +71,11 @@ export default function BoardDetailPage() {
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<BoardPermission[]>([]);
   const [myRole, setMyRole] = useState<string>('member');
+  const [filters, setFilters] = useState<BoardFilters>(emptyFilters);
+  const [tool, setTool] = useState<'priorities' | 'activity' | 'archive' | null>(null);
+  const [activity, setActivity] = useState<Activity[]>([]);
+  const [activityLoading, setActivityLoading] = useState(false);
+  const toolsRef = useRef<HTMLDivElement>(null);
 
   const inviteRef = useRef<HTMLDivElement>(null);
   const permsRef = useRef<HTMLDivElement>(null);
@@ -128,13 +138,16 @@ export default function BoardDetailPage() {
       if (permsPanelOpen && permsRef.current && !permsRef.current.contains(e.target as Node)) {
         setPermsPanelOpen(false);
       }
+      if (tool && toolsRef.current && !toolsRef.current.contains(e.target as Node)) {
+        setTool(null);
+      }
       if (activeMemberId !== null && avatarsRef.current && !avatarsRef.current.contains(e.target as Node)) {
         setActiveMemberId(null);
       }
     };
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
-  }, [invitePanelOpen, permsPanelOpen, activeMemberId]);
+  }, [invitePanelOpen, permsPanelOpen, activeMemberId, tool]);
 
   const handleWsMessage = useCallback((msg: WsMessage) => {
     setBoard((b) => {
@@ -217,6 +230,27 @@ export default function BoardDetailPage() {
         case 'label_updated': {
           const d = msg.data as typeof b.labels[0];
           return { ...b, labels: b.labels.map(l => l.id === d.id ? d : l) };
+        }
+        case 'priority_created': {
+          const d = msg.data as Priority;
+          if (b.priorities?.find(p => p.id === d.id)) return b;
+          return { ...b, priorities: [...(b.priorities ?? []), d] };
+        }
+        case 'priority_updated': {
+          const d = msg.data as Priority;
+          return {
+            ...b,
+            priorities: (b.priorities ?? []).map(p => p.id === d.id ? d : p),
+            lists: b.lists.map(l => ({ ...l, cards: l.cards.map(c => c.priority_id === d.id ? { ...c, priority: d } : c) })),
+          };
+        }
+        case 'priority_deleted': {
+          const pid = msg.priority_id as number;
+          return {
+            ...b,
+            priorities: (b.priorities ?? []).filter(p => p.id !== pid),
+            lists: b.lists.map(l => ({ ...l, cards: l.cards.map(c => c.priority_id === pid ? { ...c, priority_id: null, priority: null } : c) })),
+          };
         }
         case 'label_deleted': {
           const labelId = msg.label_id as number;
@@ -303,6 +337,34 @@ export default function BoardDetailPage() {
     setTimeout(() => setCopiedToken(null), 2000);
   };
 
+  const reloadBoard = async () => {
+    const { data } = await api.get<Board>(`/api/boards/${id}`);
+    setBoard(data);
+  };
+
+  const openTool = async (t: 'priorities' | 'activity' | 'archive') => {
+    const next = tool === t ? null : t;
+    setTool(next);
+    if (next === 'activity') {
+      setActivityLoading(true);
+      try {
+        const { data } = await api.get<Activity[]>(`/api/boards/${id}/activity?limit=150`);
+        setActivity(data);
+      } finally { setActivityLoading(false); }
+    }
+  };
+
+  const archiveBoard = async () => {
+    if (!board || !confirm(`Archive "${board.title}"? It will be hidden from your boards, and you can restore it later.`)) return;
+    await api.post(`/api/boards/${board.id}/archive`);
+    navigate('/');
+  };
+
+  const handleCardArchived = (cardId: number) => {
+    setBoard((b) => b ? { ...b, lists: b.lists.map((l) => ({ ...l, cards: l.cards.filter((c) => c.id !== cardId) })) } : b);
+    setSelectedCard(null);
+  };
+
   const handleCardDeleted = (cardId: number) => {
     setBoard((b) => {
       if (!b) return b;
@@ -327,6 +389,8 @@ export default function BoardDetailPage() {
         l.cards.filter(c => c.members?.some((a: User) => a.id === activeMemberId))
       )
     : [];
+
+  const cardFilter = buildCardFilter(filters, currentUser?.id);
 
   return (
     <Layout collapseSidebar>
@@ -468,6 +532,51 @@ export default function BoardDetailPage() {
               )}
             </div>
 
+            {/* Board tools: priorities / activity / archive */}
+            <div className="board-header-action board-tools" ref={toolsRef}>
+              <button className={`board-members-link${tool === 'priorities' ? ' board-members-link--active' : ''}`} onClick={() => openTool('priorities')}>
+                <Flag size={15} /> Priorities
+              </button>
+              <button className={`board-members-link${tool === 'activity' ? ' board-members-link--active' : ''}`} onClick={() => openTool('activity')}>
+                <History size={15} /> Activity
+              </button>
+              <button className={`board-members-link${tool === 'archive' ? ' board-members-link--active' : ''}`} onClick={() => openTool('archive')}>
+                <Archive size={15} /> Archive
+              </button>
+
+              {tool && (
+                <div className={`board-panel tool-panel tool-panel--${tool}`}>
+                  <div className="board-panel-header">
+                    <span className="board-panel-title">
+                      {tool === 'priorities' ? 'Priorities' : tool === 'activity' ? 'Audit trail' : 'Archived items'}
+                    </span>
+                    <button className="btn-ghost btn-icon" onClick={() => setTool(null)} aria-label="Close"><X size={14} /></button>
+                  </div>
+                  <div className="board-panel-body">
+                    {tool === 'priorities' && (
+                      <PriorityManager
+                        boardId={board.id}
+                        priorities={board.priorities ?? []}
+                        canManage={userPerms.can_manage_labels}
+                        onChange={(priorities) => setBoard((b) => b ? { ...b, priorities } : b)}
+                      />
+                    )}
+                    {tool === 'activity' && (
+                      activityLoading ? <p className="panel-empty">Loading…</p> : <ActivityFeed items={activity} />
+                    )}
+                    {tool === 'archive' && (
+                      <ArchivePanel
+                        boardId={board.id}
+                        canRestore={userPerms.can_edit_card}
+                        canDelete={userPerms.can_delete_card}
+                        onRestored={reloadBoard}
+                      />
+                    )}
+                  </div>
+                </div>
+              )}
+            </div>
+
             {/* Permissions panel */}
             {isOwner && (
               <div className="board-header-action" ref={permsRef}>
@@ -497,12 +606,28 @@ export default function BoardDetailPage() {
                 )}
               </div>
             )}
+            {isOwner && (
+              <button className="board-members-link board-archive-btn" onClick={archiveBoard} title="Archive this board">
+                <Archive size={15} /> Archive board
+              </button>
+            )}
           </div>
           {board.description && <p className="board-page-desc">{board.description}</p>}
+          <BoardToolbar
+            filters={filters}
+            onChange={setFilters}
+            labels={board.labels}
+            priorities={board.priorities ?? []}
+            members={boardMembers.map((m) => m.user)}
+            total={board.lists.reduce((n, l) => n + l.cards.length, 0)}
+            shown={board.lists.reduce((n, l) => n + (cardFilter ? l.cards.filter(cardFilter).length : l.cards.length), 0)}
+          />
         </div>
 
         <KanbanBoard
           board={board}
+          cardFilter={cardFilter}
+          filtersActive={filtersActive(filters)}
           onCardClick={(card) => setSelectedCard(card)}
           onBoardChange={setBoard}
           userPerms={userPerms}
@@ -515,6 +640,9 @@ export default function BoardDetailPage() {
           lists={board.lists}
           users={users}
           boardLabels={board.labels}
+          priorities={board.priorities ?? []}
+          onPrioritiesChanged={(priorities) => setBoard((b) => b ? { ...b, priorities } : b)}
+          onArchived={handleCardArchived}
           userPerms={userPerms}
           onClose={() => setSelectedCard(null)}
           onUpdated={handleCardUpdated}
