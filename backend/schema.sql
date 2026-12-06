@@ -184,3 +184,16 @@ CREATE TRIGGER comments_set_updated_at
 -- or update hashed_password with values from: python -c "from passlib.hash import bcrypt; print(bcrypt.hash('admin123'))"
 -- =============================================================================
 -- (Intentionally left empty — use the backend /api/auth/register endpoint)
+
+-- ── v2 (see migrate_v2.py): priorities, checklists, audit trail, notifications, archive ──
+ALTER TABLE boards ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE boards ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE lists  ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE lists  ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+ALTER TABLE cards  ADD COLUMN IF NOT EXISTS start_date TIMESTAMPTZ;
+ALTER TABLE cards  ADD COLUMN IF NOT EXISTS priority_id BIGINT;
+ALTER TABLE cards  ADD COLUMN IF NOT EXISTS cover_color VARCHAR(20);
+ALTER TABLE cards  ADD COLUMN IF NOT EXISTS is_archived BOOLEAN NOT NULL DEFAULT FALSE;
+ALTER TABLE cards  ADD COLUMN IF NOT EXISTS archived_at TIMESTAMPTZ;
+-- New tables: priorities, checklists, checklist_items, activities, notifications
+-- are created from models.py by migrate_v2.py (Base.metadata.create_all).

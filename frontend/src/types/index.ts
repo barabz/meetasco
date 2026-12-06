@@ -27,18 +27,77 @@ export interface Comment {
   updated_at: string;
 }
 
+export interface Priority {
+  id: number;
+  name: string;
+  color: string;
+  position: number;
+  board_id: number;
+}
+
+export interface ChecklistItem {
+  id: number;
+  text: string;
+  is_done: boolean;
+  position: number;
+  checklist_id: number;
+}
+
+export interface Checklist {
+  id: number;
+  title: string;
+  position: number;
+  card_id: number;
+  items: ChecklistItem[];
+}
+
 export interface Card {
   id: number;
   title: string;
   description: string;
   deadline: string | null;
+  start_date?: string | null;
   is_completed: boolean;
+  is_archived?: boolean;
   position: number;
   list_id: number;
+  priority_id?: number | null;
+  priority?: Priority | null;
+  cover_color?: string | null;
   labels: Label[];
   members: User[];
+  checklists?: Checklist[];
+  comment_count?: number;
+  attachment_count?: number;
   created_at: string;
   updated_at: string;
+}
+
+export interface ArchivedCard extends Card {
+  list_title: string;
+}
+
+export interface Activity {
+  id: number;
+  board_id: number | null;
+  action: string;
+  entity_type: string;
+  entity_id: number | null;
+  entity_title: string;
+  card_id: number | null;
+  details: string;
+  user: User | null;
+  created_at: string;
+}
+
+export interface AppNotification {
+  id: number;
+  type: string;
+  message: string;
+  board_id: number | null;
+  card_id: number | null;
+  is_read: boolean;
+  created_at: string;
 }
 
 export interface List {
@@ -46,6 +105,7 @@ export interface List {
   title: string;
   position: number;
   board_id: number;
+  is_archived?: boolean;
   cards: Card[];
   created_at: string;
 }
@@ -60,6 +120,8 @@ export interface Board {
   owner: User;
   lists: List[];
   labels: Label[];
+  priorities: Priority[];
+  is_archived?: boolean;
   created_at: string;
 }
 
@@ -81,6 +143,7 @@ export interface BoardSummary {
   color: string;
   cover_image_url: string | null;
   owner_id: number;
+  is_archived?: boolean;
   created_at: string;
 }
 

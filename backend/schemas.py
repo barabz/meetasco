@@ -182,6 +182,62 @@ class CommentOut(BaseModel):
     model_config = {"from_attributes": True}
 
 
+# ── Priority ──────────────────────────────────────────────────────────────────
+class PriorityCreate(BaseModel):
+    name: str
+    color: str = "#64748b"
+
+
+class PriorityUpdate(BaseModel):
+    name: Optional[str] = None
+    color: Optional[str] = None
+
+
+class PriorityOut(BaseModel):
+    id: int
+    name: str
+    color: str
+    position: int
+    board_id: int
+    model_config = {"from_attributes": True}
+
+
+# ── Checklist ─────────────────────────────────────────────────────────────────
+class ChecklistItemOut(BaseModel):
+    id: int
+    text: str
+    is_done: bool
+    position: int
+    checklist_id: int
+    model_config = {"from_attributes": True}
+
+
+class ChecklistOut(BaseModel):
+    id: int
+    title: str
+    position: int
+    card_id: int
+    items: List[ChecklistItemOut] = []
+    model_config = {"from_attributes": True}
+
+
+class ChecklistCreate(BaseModel):
+    title: str = "Checklist"
+
+
+class ChecklistUpdate(BaseModel):
+    title: str
+
+
+class ChecklistItemCreate(BaseModel):
+    text: str
+
+
+class ChecklistItemUpdate(BaseModel):
+    text: Optional[str] = None
+    is_done: Optional[bool] = None
+
+
 # ── Card ──────────────────────────────────────────────────────────────────────
 class CardCreate(BaseModel):
     title: str
@@ -193,6 +249,9 @@ class CardUpdate(BaseModel):
     title: Optional[str] = None
     description: Optional[str] = None
     deadline: Optional[datetime] = None
+    start_date: Optional[datetime] = None
+    priority_id: Optional[int] = None
+    cover_color: Optional[str] = None
     is_completed: Optional[bool] = None
     list_id: Optional[int] = None
     position: Optional[int] = None
@@ -203,11 +262,19 @@ class CardOut(BaseModel):
     title: str
     description: str
     deadline: Optional[datetime]
+    start_date: Optional[datetime] = None
     is_completed: bool
+    is_archived: bool = False
     position: int
     list_id: int
+    priority_id: Optional[int] = None
+    priority: Optional[PriorityOut] = None
+    cover_color: Optional[str] = None
     labels: List[LabelOut] = []
     members: List[UserOut] = []
+    checklists: List[ChecklistOut] = []
+    comment_count: int = 0
+    attachment_count: int = 0
     created_at: datetime
     updated_at: datetime
     model_config = {"from_attributes": True}
@@ -228,6 +295,7 @@ class ListOut(BaseModel):
     title: str
     position: int
     board_id: int
+    is_archived: bool = False
     cards: List[CardOut] = []
     created_at: datetime
     model_config = {"from_attributes": True}
@@ -254,8 +322,10 @@ class BoardOut(BaseModel):
     cover_image_url: Optional[str] = None
     owner_id: int
     owner: UserOut
+    is_archived: bool = False
     lists: List[ListOut] = []
     labels: List[LabelOut] = []
+    priorities: List[PriorityOut] = []
     created_at: datetime
     model_config = {"from_attributes": True}
 
@@ -267,6 +337,7 @@ class BoardSummary(BaseModel):
     color: str
     cover_image_url: Optional[str] = None
     owner_id: int
+    is_archived: bool = False
     created_at: datetime
     model_config = {"from_attributes": True}
 
@@ -305,3 +376,38 @@ class ReorderLists(BaseModel):
 
 class ReorderCards(BaseModel):
     card_ids: List[int]
+
+
+# ── Audit trail & notifications ───────────────────────────────────────────────
+class ActivityOut(BaseModel):
+    id: int
+    board_id: Optional[int]
+    action: str
+    entity_type: str
+    entity_id: Optional[int]
+    entity_title: str = ""
+    card_id: Optional[int] = None
+    details: str = ""
+    user: Optional[UserOut] = None
+    created_at: datetime
+    model_config = {"from_attributes": True}
+
+
+class NotificationOut(BaseModel):
+    id: int
+    type: str
+    message: str
+    board_id: Optional[int]
+    card_id: Optional[int]
+    is_read: bool
+    created_at: datetime
+    model_config = {"from_attributes": True}
+
+
+class ArchivedCard(CardOut):
+    list_title: str = ""
+
+
+class ArchiveOut(BaseModel):
+    cards: List[ArchivedCard] = []
+    lists: List[ListOut] = []

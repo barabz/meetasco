@@ -1,7 +1,8 @@
-import { useState, useRef } from 'react';
+import { useState, useRef, useEffect } from 'react';
 import { Plus } from 'lucide-react';
 import type { Board, Card, List, UserPerms } from '../types';
 import KanbanColumn from './KanbanColumn';
+import type { DragState } from './KanbanColumn';
 import api from '../api/client';
 
 interface Props {
@@ -9,149 +10,264 @@ interface Props {
   onCardClick: (card: Card) => void;
   onBoardChange: (board: Board) => void;
   userPerms?: UserPerms;
+  cardFilter?: (card: Card) => boolean;
+  filtersActive?: boolean;
 }
 
-export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms }: Props) {
+const EDGE = 70;        // px from a scroll edge where auto-scroll starts
+const MAX_SPEED = 18;   // px per frame
+
+export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, filtersActive }: Props) {
   const canAddList = userPerms?.can_add_list ?? true;
+  const canEditCard = userPerms?.can_edit_card ?? true;
   const [addingList, setAddingList] = useState(false);
   const [newListTitle, setNewListTitle] = useState('');
   const [dropOverListId, setDropOverListId] = useState<number | null>(null);
-  // Tracks which card is being dragged so KanbanCard can render dimmed
-  const [activeDragCardId, setActiveDragCardId] = useState<number | null>(null);
+  const [drag, setDrag] = useState<DragState | null>(null);
 
-  const draggingCardId       = useRef<number | null>(null);
-  const draggingCardFromList = useRef<number | null>(null);
-  const draggingListId       = useRef<number | null>(null);
+  const containerRef = useRef<HTMLDivElement>(null);
+  const boardLatest = useRef(board);
+  boardLatest.current = board;
+  const dragRef = useRef<DragState | null>(null);
+  const suppressClick = useRef(false);
+  const busy = useRef(false);
+  const cleanupRef = useRef<(() => void) | null>(null);
+  const draggingListId = useRef<number | null>(null);
 
   const sortedLists = [...board.lists].sort((a, b) => a.position - b.position);
+  const dragDisabled = !!filtersActive || !canEditCard;
 
-  // ── Card drag handlers ────────────────────────────────────────────────────
-  const handleCardDragStart = (e: React.DragEvent, cardId: number, fromListId: number) => {
-    draggingCardId.current       = cardId;
-    draggingCardFromList.current = fromListId;
-    draggingListId.current       = null;
-    e.dataTransfer.effectAllowed = 'move';
-    // Distinct key so columns can identify card drags during dragOver
-    e.dataTransfer.setData('card-drag', 'true');
-    setActiveDragCardId(cardId);
-  };
+  useEffect(() => () => cleanupRef.current?.(), []);
 
-  const handleCardDragEnd = () => {
-    draggingCardId.current       = null;
-    draggingCardFromList.current = null;
-    setActiveDragCardId(null);
-  };
+  const updateDrag = (d: DragState | null) => { dragRef.current = d; setDrag(d); };
 
-  // Position-aware drop: toIndex is among non-dragging cards in the target list
-  const handleCardDrop = async (e: React.DragEvent, toListId: number, toIndex: number) => {
-    e.preventDefault();
-    if (e.dataTransfer.getData('card-drag') !== 'true') return;
-
-    const cardId     = draggingCardId.current;
-    const fromListId = draggingCardFromList.current;
-    if (cardId === null || fromListId === null) return;
-
-    draggingCardId.current       = null;
-    draggingCardFromList.current = null;
-    setActiveDragCardId(null);
-
-    const fromList = board.lists.find((l) => l.id === fromListId);
-    const toList   = board.lists.find((l) => l.id === toListId);
+  // ── Commit a finished card move (optimistic, then persist) ───────────────────
+  const commitMove = async (d: DragState) => {
+    const b = boardLatest.current;
+    const fromList = b.lists.find((l) => l.id === d.fromListId);
+    const toList = b.lists.find((l) => l.id === d.overListId);
     if (!fromList || !toList) return;
 
-    const sortedFrom = [...fromList.cards].sort((a, b) => a.position - b.position);
-    const movedCard  = sortedFrom.find((c) => c.id === cardId);
-    if (!movedCard) return;
+    const sortedFrom = [...fromList.cards].sort((a, c) => a.position - c.position);
+    const moved = sortedFrom.find((c) => c.id === d.cardId);
+    if (!moved) return;
+    const withoutCard = sortedFrom.filter((c) => c.id !== d.cardId);
 
-    // Cards in source list excluding the dragged card
-    const withoutCard = sortedFrom.filter((c) => c.id !== cardId);
-
-    if (fromListId === toListId) {
-      // ── Reorder within same list ──────────────────────────────────────────
-      const idx      = Math.min(toIndex, withoutCard.length);
+    if (d.fromListId === d.overListId) {
       const reordered = [...withoutCard];
-      reordered.splice(idx, 0, movedCard);
+      reordered.splice(Math.min(d.overIndex, reordered.length), 0, moved);
       const positioned = reordered.map((c, i) => ({ ...c, position: i }));
-
-      onBoardChange({
-        ...board,
-        lists: board.lists.map((l) =>
-          l.id === fromListId ? { ...l, cards: positioned } : l
-        ),
-      });
-
+      if (positioned.every((c, i) => sortedFrom[i]?.id === c.id)) return; // dropped where it started
+      onBoardChange({ ...b, lists: b.lists.map((l) => (l.id === d.fromListId ? { ...l, cards: positioned } : l)) });
       try {
-        await api.patch(`/api/lists/${fromListId}/cards/reorder`, {
-          card_ids: positioned.map((c) => c.id),
-        });
-      } catch (err) {
-        console.error('card reorder persist failed', err);
-      }
+        await api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: positioned.map((c) => c.id) });
+      } catch (err) { console.error('card reorder persist failed', err); }
     } else {
-      // ── Move to different list ────────────────────────────────────────────
-      const newFromCards = withoutCard.map((c, i) => ({ ...c, position: i }));
-      const sortedTo     = [...toList.cards].sort((a, b) => a.position - b.position);
-      const idx          = Math.min(toIndex, sortedTo.length);
-      sortedTo.splice(idx, 0, { ...movedCard, list_id: toListId });
-      const reorderedTo  = sortedTo.map((c, i) => ({ ...c, position: i }));
-
+      const newFrom = withoutCard.map((c, i) => ({ ...c, position: i }));
+      const sortedTo = [...toList.cards].sort((a, c) => a.position - c.position);
+      sortedTo.splice(Math.min(d.overIndex, sortedTo.length), 0, { ...moved, list_id: d.overListId });
+      const newTo = sortedTo.map((c, i) => ({ ...c, position: i }));
       onBoardChange({
-        ...board,
-        lists: board.lists.map((l) => {
-          if (l.id === fromListId) return { ...l, cards: newFromCards };
-          if (l.id === toListId)   return { ...l, cards: reorderedTo };
-          return l;
-        }),
+        ...b,
+        lists: b.lists.map((l) => (l.id === d.fromListId ? { ...l, cards: newFrom } : l.id === d.overListId ? { ...l, cards: newTo } : l)),
       });
-
       try {
         await Promise.all([
-          api.patch(`/api/lists/${fromListId}/cards/reorder`, { card_ids: newFromCards.map((c) => c.id) }),
-          api.patch(`/api/lists/${toListId}/cards/reorder`,   { card_ids: reorderedTo.map((c)  => c.id) }),
+          api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: newFrom.map((c) => c.id) }),
+          api.patch(`/api/lists/${d.overListId}/cards/reorder`, { card_ids: newTo.map((c) => c.id) }),
         ]);
-      } catch (err) {
-        console.error('card drop persist failed', err);
-      }
+      } catch (err) { console.error('card move persist failed', err); }
     }
   };
 
-  // ── List (column) drag handlers ───────────────────────────────────────────
+  // ── Pointer-based card drag (smooth floating card + animated placeholder) ───
+  const startPointerDrag = (e: React.PointerEvent, card: Card, el: HTMLElement) => {
+    if (busy.current || dragDisabled) return;
+    // On touch screens only the grip starts a drag, so the board can still scroll.
+    if (e.pointerType === 'touch' && !(e.target as HTMLElement).closest('.card-drag-handle')) return;
+
+    const startX = e.clientX, startY = e.clientY;
+    const rect = el.getBoundingClientRect();
+    const offX = startX - rect.left, offY = startY - rect.top;
+    let x = startX, y = startY;
+    let active = false;
+    let clone: HTMLElement | null = null;
+    let raf = 0;
+
+    const target = () => {
+      const cols = Array.from(containerRef.current?.querySelectorAll<HTMLElement>('.kanban-column') ?? []);
+      if (!cols.length) return null;
+      let best = cols[0], bestD = Infinity;
+      for (const c of cols) {
+        const r = c.getBoundingClientRect();
+        const dist = x < r.left ? r.left - x : x > r.right ? x - r.right : 0;
+        if (dist < bestD) { best = c; bestD = dist; }
+      }
+      const listId = Number(best.dataset.listId);
+      const cardsEl = best.querySelector<HTMLElement>('.column-cards');
+      let idx = 0, offset = 0;
+      for (const ch of Array.from(cardsEl?.children ?? []) as HTMLElement[]) {
+        if (ch.classList.contains('card-ghost')) { offset = ch.getBoundingClientRect().height + 8; continue; }
+        if (!ch.classList.contains('kanban-card') || ch.classList.contains('is-dragging')) continue;
+        const r = ch.getBoundingClientRect();
+        if (y < r.top - offset + r.height / 2) break;
+        idx++;
+      }
+      return { listId, idx, cardsEl };
+    };
+
+    const refreshTarget = () => {
+      const t = target();
+      const cur = dragRef.current;
+      if (!t || !cur) return;
+      if (t.listId !== cur.overListId || t.idx !== cur.overIndex) {
+        updateDrag({ ...cur, overListId: t.listId, overIndex: t.idx });
+      }
+    };
+
+    const place = () => {
+      if (clone) clone.style.transform = `translate3d(${x - offX}px, ${y - offY}px, 0) rotate(2.5deg)`;
+    };
+
+    const loop = () => {
+      const cont = containerRef.current;
+      if (cont) {
+        const r = cont.getBoundingClientRect();
+        let dx = 0;
+        if (x < r.left + EDGE) dx = -Math.ceil(((r.left + EDGE - x) / EDGE) * MAX_SPEED);
+        else if (x > r.right - EDGE) dx = Math.ceil(((x - (r.right - EDGE)) / EDGE) * MAX_SPEED);
+        if (dx) cont.scrollLeft += dx;
+
+        const t = target();
+        const cardsEl = t?.cardsEl;
+        if (cardsEl) {
+          const cr = cardsEl.getBoundingClientRect();
+          let dy = 0;
+          if (y < cr.top + EDGE) dy = -Math.ceil(((cr.top + EDGE - y) / EDGE) * MAX_SPEED);
+          else if (y > cr.bottom - EDGE) dy = Math.ceil(((y - (cr.bottom - EDGE)) / EDGE) * MAX_SPEED);
+          if (dy) cardsEl.scrollTop += dy;
+        }
+        if (dx || (t && dragRef.current)) refreshTarget();
+      }
+      raf = requestAnimationFrame(loop);
+    };
+
+    const teardown = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey);
+      cancelAnimationFrame(raf);
+      clone?.remove();
+      clone = null;
+      document.body.classList.remove('is-card-dragging');
+      cleanupRef.current = null;
+    };
+
+    const begin = () => {
+      active = true;
+      clone = el.cloneNode(true) as HTMLElement;
+      clone.removeAttribute('data-card-id');
+      clone.classList.add('drag-clone');
+      Object.assign(clone.style, { width: `${rect.width}px`, height: `${rect.height}px` });
+      document.body.appendChild(clone);
+      document.body.classList.add('is-card-dragging');
+      const list = boardLatest.current.lists.find((l) => l.id === card.list_id);
+      const index = list ? [...list.cards].sort((a, b) => a.position - b.position).findIndex((c) => c.id === card.id) : 0;
+      updateDrag({ cardId: card.id, fromListId: card.list_id, overListId: card.list_id, overIndex: Math.max(index, 0), height: rect.height });
+      cleanupRef.current = () => { teardown(); updateDrag(null); };
+      raf = requestAnimationFrame(loop);
+    };
+
+    const onMove = (ev: PointerEvent) => {
+      x = ev.clientX; y = ev.clientY;
+      if (!active) {
+        if (Math.hypot(x - startX, y - startY) < 5) return;
+        begin();
+      }
+      ev.preventDefault();
+      place();
+      refreshTarget();
+    };
+
+    const onCancel = () => {
+      if (!active) { teardown(); return; }
+      teardown();
+      updateDrag(null);
+    };
+
+    const onKey = (ev: KeyboardEvent) => { if (ev.key === 'Escape') onCancel(); };
+
+    const onUp = () => {
+      if (!active) { teardown(); return; }
+      suppressClick.current = true;
+      setTimeout(() => { suppressClick.current = false; }, 0);
+      const final = dragRef.current;
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onCancel);
+      window.removeEventListener('keydown', onKey);
+      cancelAnimationFrame(raf);
+
+      const finish = () => {
+        clone?.remove();
+        clone = null;
+        document.body.classList.remove('is-card-dragging');
+        cleanupRef.current = null;
+        busy.current = false;
+        updateDrag(null);
+        if (final) commitMove(final);
+      };
+
+      // Settle: glide the floating card into the placeholder slot, then commit.
+      const ghost = containerRef.current?.querySelector<HTMLElement>('.card-ghost');
+      if (clone && ghost) {
+        busy.current = true;
+        const g = ghost.getBoundingClientRect();
+        clone.style.transition = 'transform 170ms cubic-bezier(0.2, 0.8, 0.2, 1), box-shadow 170ms';
+        clone.style.transform = `translate3d(${g.left}px, ${g.top}px, 0) rotate(0deg)`;
+        clone.classList.add('is-settling');
+        setTimeout(finish, 175);
+      } else {
+        finish();
+      }
+    };
+
+    window.addEventListener('pointermove', onMove, { passive: false });
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onCancel);
+    window.addEventListener('keydown', onKey);
+    cleanupRef.current = teardown;
+  };
+
+  // ── List (column) drag handlers — native HTML5, started from the header ─────
   const handleColDragStart = (e: React.DragEvent, listId: number) => {
-    if (draggingCardId.current !== null) { e.preventDefault(); return; }
-    draggingListId.current       = listId;
+    draggingListId.current = listId;
     e.dataTransfer.effectAllowed = 'move';
     e.dataTransfer.setData('list-drag', 'true');
   };
 
   const handleColDragOver = (e: React.DragEvent, listId: number) => {
-    // Only highlight for list drags, not card drags
-    if (e.dataTransfer.types.includes('list-drag') && draggingListId.current !== null) {
-      setDropOverListId(listId);
-    }
+    if (e.dataTransfer.types.includes('list-drag') && draggingListId.current !== null) setDropOverListId(listId);
   };
 
   const handleColDrop = async (e: React.DragEvent, toListId: number) => {
     e.preventDefault();
     setDropOverListId(null);
     if (e.dataTransfer.getData('list-drag') !== 'true') return;
-
     const fromListId = draggingListId.current;
     draggingListId.current = null;
     if (fromListId === null || fromListId === toListId) return;
 
-    const ordered  = [...sortedLists];
-    const fromIdx  = ordered.findIndex((l) => l.id === fromListId);
-    const toIdx    = ordered.findIndex((l) => l.id === toListId);
-    const [moved]  = ordered.splice(fromIdx, 1);
+    const ordered = [...sortedLists];
+    const fromIdx = ordered.findIndex((l) => l.id === fromListId);
+    const toIdx = ordered.findIndex((l) => l.id === toListId);
+    const [moved] = ordered.splice(fromIdx, 1);
     ordered.splice(toIdx, 0, moved);
     const reordered = ordered.map((l, i) => ({ ...l, position: i }));
-
     onBoardChange({ ...board, lists: reordered });
-
     try {
-      await api.patch(`/api/boards/${board.id}/lists/reorder`, {
-        list_ids: reordered.map((l) => l.id),
-      });
+      await api.patch(`/api/boards/${board.id}/lists/reorder`, { list_ids: reordered.map((l) => l.id) });
     } catch (err) {
       console.error('list reorder persist failed', err);
     }
@@ -171,49 +287,45 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
   };
 
   const handleCardAdded = (listId: number, card: Card) => {
-    onBoardChange({
-      ...board,
-      lists: board.lists.map((l) =>
-        l.id === listId ? { ...l, cards: [...l.cards, card] } : l
-      ),
-    });
+    onBoardChange({ ...board, lists: board.lists.map((l) => (l.id === listId ? { ...l, cards: [...l.cards, card] } : l)) });
   };
 
   const handleListUpdated = (updated: List) => {
-    onBoardChange({
-      ...board,
-      lists: board.lists.map((l) => (l.id === updated.id ? { ...l, title: updated.title } : l)),
-    });
+    onBoardChange({ ...board, lists: board.lists.map((l) => (l.id === updated.id ? { ...l, title: updated.title } : l)) });
   };
 
   const handleListDeleted = (listId: number) => {
     onBoardChange({ ...board, lists: board.lists.filter((l) => l.id !== listId) });
   };
 
+  const handleCardClick = (card: Card) => {
+    if (suppressClick.current) return;
+    onCardClick(card);
+  };
+
   return (
-    <div className="kanban-board">
+    <div className="kanban-board" ref={containerRef}>
       {sortedLists.map((list) => (
         <KanbanColumn
           key={list.id}
           list={list}
-          onCardClick={onCardClick}
+          drag={drag}
+          dragDisabled={dragDisabled}
+          cardFilter={cardFilter}
+          onCardClick={handleCardClick}
           onCardAdded={handleCardAdded}
           onListUpdated={handleListUpdated}
           onListDeleted={handleListDeleted}
-          onDragStart={handleCardDragStart}
-          onDragEnd={handleCardDragEnd}
-          onDropCard={handleCardDrop}
+          onCardPointerDown={startPointerDrag}
           onColDragStart={handleColDragStart}
           onColDragOver={handleColDragOver}
           onColDrop={handleColDrop}
           isDragOver={dropOverListId === list.id}
-          activeDragCardId={activeDragCardId}
           canAddCard={userPerms?.can_add_card ?? true}
           canDeleteList={userPerms?.can_delete_list ?? true}
         />
       ))}
 
-      {/* Add list */}
       {canAddList && (
         addingList ? (
           <div className="add-list-form">

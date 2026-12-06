@@ -1,6 +1,10 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
-import { X, Trash2, Check, MessageSquare, Send, Pencil, Paperclip, Download, Plus, Search, Tag, Lock } from 'lucide-react';
-import type { Card, User, List, Label, Comment, Attachment, UserPerms } from '../types';
+import { X, Trash2, Check, MessageSquare, Send, Pencil, Paperclip, Download, Plus, Search, Tag, Lock, Flag, Archive, Palette, History } from 'lucide-react';
+import type { Card, User, List, Label, Comment, Attachment, UserPerms, Priority, Activity } from '../types';
+import ChecklistSection from './ChecklistSection';
+import PriorityManager from './PriorityManager';
+import ActivityFeed from './ActivityFeed';
+import { renderMarkdown } from '../utils/markdown';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/client';
 import { format, parseISO } from 'date-fns';
@@ -10,12 +14,17 @@ interface Props {
   lists: List[];
   users: User[];
   boardLabels: Label[];
+  priorities: Priority[];
+  onPrioritiesChanged: (p: Priority[]) => void;
   userPerms?: UserPerms;
   onClose: () => void;
   onUpdated: (card: Card) => void;
   onDeleted: (cardId: number) => void;
   onLabelsChanged?: (labels: Label[]) => void;
+  onArchived?: (cardId: number) => void;
 }
+
+const COVER_COLORS = ['#d97757', '#5a90a8', '#7b8c60', '#b85040', '#8b7355', '#7c3aed', '#14b8a6', '#eab308', '#475569'];
 
 const LABEL_COLORS = [
   '#ef4444', '#f97316', '#f59e0b', '#eab308',
@@ -52,7 +61,7 @@ function parseDeadline(dl: string | null) {
   return { date: d, time: t };
 }
 
-export default function CardModal({ card, lists, users, boardLabels, userPerms, onClose, onUpdated, onDeleted, onLabelsChanged }: Props) {
+export default function CardModal({ card, lists, users, boardLabels, priorities, onPrioritiesChanged, userPerms, onClose, onUpdated, onDeleted, onLabelsChanged, onArchived }: Props) {
   const { user: me } = useAuth();
 
   // Resolved permissions (default full access when not provided)
@@ -74,6 +83,14 @@ export default function CardModal({ card, lists, users, boardLabels, userPerms, 
   const [deadlineDate, setDeadlineDate] = useState(init.date);
   const [deadlineTime, setDeadlineTime] = useState(init.time);
   const [saving, setSaving]       = useState(false);
+  const [startDate, setStartDate] = useState(card.start_date ? card.start_date.slice(0, 10) : '');
+  const [showPriority, setShowPriority] = useState(false);
+  const [showCover, setShowCover] = useState(false);
+  const [editingDesc, setEditingDesc] = useState(!card.description);
+  const [rightTab, setRightTab] = useState<'comments' | 'activity'>('comments');
+  const [activity, setActivity] = useState<Activity[]>([]);
+  const priorityRef = useRef<HTMLDivElement>(null);
+  const coverRef = useRef<HTMLDivElement>(null);
 
   // Labels
   const [cardLabelIds, setCardLabelIds] = useState<number[]>(card.labels.map((l) => l.id));
@@ -114,6 +131,11 @@ export default function CardModal({ card, lists, users, boardLabels, userPerms, 
     api.get(`/api/cards/${card.id}/attachments`).then(({ data }) => setAttachments(data));
   }, [card.id]);
 
+  useEffect(() => {
+    if (rightTab !== 'activity') return;
+    api.get(`/api/cards/${card.id}/activity`).then(({ data }) => setActivity(data));
+  }, [rightTab, card.id, card.updated_at, card.comment_count]);
+
   // Resizing mouse events
   const handleResizeMouseDown = useCallback((e: React.MouseEvent) => {
     isResizing.current = true;
@@ -143,6 +165,8 @@ export default function CardModal({ card, lists, users, boardLabels, userPerms, 
       if (memberPickerRef.current && !memberPickerRef.current.contains(e.target as Node)) {
         setShowMemberPicker(false);
       }
+      if (priorityRef.current && !priorityRef.current.contains(e.target as Node)) setShowPriority(false);
+      if (coverRef.current && !coverRef.current.contains(e.target as Node)) setShowCover(false);
     }
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
@@ -158,16 +182,32 @@ export default function CardModal({ card, lists, users, boardLabels, userPerms, 
         title: title.trim() || card.title,
         description: desc,
         deadline: dl,
+        start_date: startDate ? `${startDate}T00:00` : null,
         list_id: card.list_id,
       });
       onUpdated(data);
+      setEditingDesc(!data.description);
     } finally {
       setSaving(false);
     }
   };
 
+  const applyNow = async (patch: Record<string, unknown>) => {
+    try {
+      const { data } = await api.put(`/api/cards/${card.id}`, patch);
+      onUpdated(data);
+    } catch {
+      denyPerm("You don't have permission to edit cards");
+    }
+  };
+
+  const handleArchive = async () => {
+    await api.post(`/api/cards/${card.id}/archive`);
+    onArchived?.(card.id);
+  };
+
   const handleDelete = async () => {
-    if (!confirm('Delete this card?')) return;
+    if (!confirm('Delete this card permanently? (Archive keeps it so you can restore it later.)')) return;
     await api.delete(`/api/cards/${card.id}`);
     onDeleted(card.id);
   };
@@ -348,6 +388,73 @@ export default function CardModal({ card, lists, users, boardLabels, userPerms, 
                     title="Clear deadline"
                     onClick={() => { setDeadlineDate(''); setDeadlineTime(''); }}
                   >×</button>
+                )}
+              </div>
+
+              {/* Start date */}
+              <div className="top-bar-field">
+                <span className="top-bar-label">Start date</span>
+                <input
+                  type="date"
+                  className="modal-input deadline-date-input"
+                  value={startDate}
+                  max={deadlineDate || undefined}
+                  disabled={!canEditCard}
+                  onChange={canEditCard ? (e) => setStartDate(e.target.value) : undefined}
+                />
+                {startDate && canEditCard && (
+                  <button className="deadline-clear-btn" title="Clear start date" onClick={() => setStartDate('')}>×</button>
+                )}
+              </div>
+
+              {/* Priority */}
+              <div className="top-bar-field prio-field" ref={priorityRef}>
+                <span className="top-bar-label">Priority</span>
+                <button
+                  className="prio-trigger"
+                  onClick={() => setShowPriority((v) => !v)}
+                  aria-expanded={showPriority}
+                >
+                  {card.priority ? (
+                    <span className="priority-badge" style={{ '--pc': card.priority.color } as React.CSSProperties}><i /> {card.priority.name}</span>
+                  ) : (
+                    <span className="prio-trigger-empty"><Flag size={13} /> Set priority</span>
+                  )}
+                </button>
+                {showPriority && (
+                  <div className="prio-popover">
+                    <div className="prio-popover-head">Priority</div>
+                    <PriorityManager
+                      boardId={card.priority?.board_id ?? lists.find((l) => l.id === card.list_id)?.board_id ?? 0}
+                      priorities={priorities}
+                      canManage={canManageLabels}
+                      onChange={onPrioritiesChanged}
+                      selectedId={card.priority_id ?? null}
+                      onSelect={(id) => { if (canEditCard) { applyNow({ priority_id: id }); setShowPriority(false); } else denyPerm("You don't have permission to edit cards"); }}
+                    />
+                  </div>
+                )}
+              </div>
+
+              {/* Cover */}
+              <div className="top-bar-field cover-field" ref={coverRef}>
+                <span className="top-bar-label">Cover</span>
+                <button className="top-bar-icon-btn" onClick={() => canEditCard ? setShowCover((v) => !v) : denyPerm("You don't have permission to edit cards")} title="Card cover color">
+                  {card.cover_color ? <span className="cover-dot" style={{ background: card.cover_color }} /> : <Palette size={14} />}
+                </button>
+                {showCover && (
+                  <div className="cover-popover">
+                    <div className="cover-swatches">
+                      {COVER_COLORS.map((c) => (
+                        <button key={c} className={`cover-swatch${card.cover_color === c ? ' is-selected' : ''}`}
+                          style={{ background: c }} aria-label={`Cover ${c}`}
+                          onClick={() => { applyNow({ cover_color: c }); setShowCover(false); }} />
+                      ))}
+                    </div>
+                    {card.cover_color && (
+                      <button className="btn-ghost btn-sm" onClick={() => { applyNow({ cover_color: null }); setShowCover(false); }}>Remove cover</button>
+                    )}
+                  </div>
                 )}
               </div>
 
@@ -565,18 +672,35 @@ export default function CardModal({ card, lists, users, boardLabels, userPerms, 
               </div>
             )}
 
+            {/* ── Checklists ── */}
+            <ChecklistSection card={card} canEdit={canEditCard} onUpdated={onUpdated} />
+
             {/* ── Description (bottom) ── */}
             <div className="modal-field desc-field">
-              <label className="field-label">Description</label>
-              <textarea
-                className="modal-textarea"
-                rows={8}
-                placeholder={canEditCard ? "Add a description…" : "No permission to edit"}
-                value={desc}
-                readOnly={!canEditCard}
-                onChange={canEditCard ? (e) => setDesc(e.target.value) : undefined}
-                onClick={!canEditCard ? () => denyPerm("You don't have permission to edit cards") : undefined}
-              />
+              <label className="field-label">Description <span className="field-hint">Markdown supported</span></label>
+              {editingDesc && canEditCard ? (
+                <textarea
+                  className="modal-textarea"
+                  rows={8}
+                  autoFocus={!!card.description}
+                  placeholder={"Add a description…  Use **bold**, `code`, - lists, # headings"}
+                  value={desc}
+                  onChange={(e) => setDesc(e.target.value)}
+                  onBlur={() => { if (desc.trim()) setEditingDesc(false); }}
+                />
+              ) : desc.trim() ? (
+                <div
+                  className="md-view"
+                  role="button"
+                  tabIndex={0}
+                  title={canEditCard ? 'Click to edit' : undefined}
+                  onClick={() => canEditCard ? setEditingDesc(true) : denyPerm("You don't have permission to edit cards")}
+                  onKeyDown={(e) => { if (e.key === 'Enter' && canEditCard) setEditingDesc(true); }}
+                  dangerouslySetInnerHTML={{ __html: renderMarkdown(desc) }}
+                />
+              ) : (
+                <p className="md-empty">{canEditCard ? '' : 'No description.'}</p>
+              )}
             </div>
           </div>
 
@@ -589,13 +713,22 @@ export default function CardModal({ card, lists, users, boardLabels, userPerms, 
 
           {/* ── RIGHT: comments panel ── */}
           <div className="modal-comments-panel" style={{ width: commentWidth, minWidth: commentWidth }}>
-            <div className="comments-panel-header">
-              <MessageSquare size={15} />
-              <span>Comments</span>
-              <span className="comments-count">{comments.length}</span>
+            <div className="comments-panel-header panel-tabs" role="tablist">
+              <button role="tab" aria-selected={rightTab === 'comments'} className={rightTab === 'comments' ? 'is-active' : ''} onClick={() => setRightTab('comments')}>
+                <MessageSquare size={14} /> Comments <span className="comments-count">{comments.length}</span>
+              </button>
+              <button role="tab" aria-selected={rightTab === 'activity'} className={rightTab === 'activity' ? 'is-active' : ''} onClick={() => setRightTab('activity')}>
+                <History size={14} /> Activity
+              </button>
             </div>
 
-            <div className="comments-list">
+            {rightTab === 'activity' && (
+              <div className="comments-list">
+                <ActivityFeed items={activity} showTarget={false} empty="No activity recorded for this card yet." />
+              </div>
+            )}
+
+            <div className="comments-list" style={rightTab === 'activity' ? { display: 'none' } : undefined}>
               {comments.map((c) => (
                 <div key={c.id} className="comment-item">
                   <div className="comment-avatar" style={{ backgroundColor: c.author.avatar_color }}>
@@ -642,14 +775,14 @@ export default function CardModal({ card, lists, users, boardLabels, userPerms, 
               <div ref={commentsEndRef} />
             </div>
 
-            <div className="comment-compose">
+            <div className="comment-compose" style={rightTab === 'activity' ? { display: 'none' } : undefined}>
               <div className="comment-avatar" style={{ backgroundColor: me?.avatar_color ?? '#7c3aed' }}>
                 {me?.full_name[0].toUpperCase() ?? '?'}
               </div>
               <div className="comment-input-wrap">
                 <textarea
                   className="comment-textarea"
-                  placeholder="Write a comment…"
+                  placeholder="Write a comment…  @username to mention"
                   rows={2}
                   value={newComment}
                   onChange={(e) => setNewComment(e.target.value)}
@@ -667,13 +800,18 @@ export default function CardModal({ card, lists, users, boardLabels, userPerms, 
 
         {/* ── Footer ── */}
         <div className="modal-footer">
-          {canDeleteCard ? (
-            <button className="btn-danger btn-sm" onClick={handleDelete}>
-              <Trash2 size={14} /> Delete card
-            </button>
-          ) : (
-            <span />
-          )}
+          <div className="modal-footer-left">
+            {canEditCard && (
+              <button className="btn-ghost btn-sm" onClick={handleArchive}>
+                <Archive size={14} /> Archive
+              </button>
+            )}
+            {canDeleteCard && (
+              <button className="btn-danger btn-sm" onClick={handleDelete}>
+                <Trash2 size={14} /> Delete
+              </button>
+            )}
+          </div>
           {canEditCard ? (
             <button className="btn-primary btn-sm" onClick={handleSave} disabled={saving}>
               {saving ? 'Saving…' : 'Save changes'}
