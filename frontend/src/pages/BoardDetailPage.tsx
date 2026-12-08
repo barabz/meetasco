@@ -1,10 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images } from 'lucide-react';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX } from 'lucide-react';
 import type { Board, Card, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import api from '../api/client';
 import Layout from '../components/Layout';
 import KanbanBoard from '../components/KanbanBoard';
+import BoardTable from '../components/BoardTable';
 import CardModal from '../components/CardModal';
 import PermissionsModal from '../components/PermissionsModal';
 import PriorityManager from '../components/PriorityManager';
@@ -26,6 +27,8 @@ interface BoardInvite {
   is_active: boolean;
   created_at: string;
 }
+
+type SortBy = 'manual' | 'due' | 'priority' | 'title' | 'newest';
 
 interface BoardMember {
   user: User;
@@ -62,6 +65,12 @@ export default function BoardDetailPage() {
   const [users, setUsers] = useState<User[]>([]);
   const [boardMembers, setBoardMembers] = useState<BoardMember[]>([]);
   const [loading, setLoading] = useState(true);
+  const [view, setView] = useState<'kanban' | 'table'>(() => (localStorage.getItem('taskboard_view') === 'table' ? 'table' : 'kanban'));
+  const [sortBy, setSortBy] = useState<SortBy>('manual');
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [titleDraft, setTitleDraft] = useState('');
+  const [addingTask, setAddingTask] = useState(false);
+  const changeView = (v: 'kanban' | 'table') => { setView(v); localStorage.setItem('taskboard_view', v); };
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
   const [invitePanelOpen, setInvitePanelOpen] = useState(false);
   const [permsPanelOpen, setPermsPanelOpen] = useState(false);
@@ -389,7 +398,7 @@ export default function BoardDetailPage() {
 
   if (loading) {
     return (
-      <Layout collapseSidebar>
+      <Layout collapseSidebar boardsPanel>
         <div className="loading-state">Loading board...</div>
       </Layout>
     );
@@ -405,14 +414,69 @@ export default function BoardDetailPage() {
     : [];
 
   const cardFilter = buildCardFilter(filters, currentUser?.id);
+  const taskTotal = board.lists.reduce((n, l) => n + l.cards.length, 0);
+  const deadlines = board.lists.flatMap((l) => l.cards).filter((c) => c.deadline).map((c) => new Date(c.deadline!).getTime());
+  const fmtDay = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 'long', day: '2-digit', year: 'numeric' });
+  const timeline = deadlines.length ? `${fmtDay(Math.min(...deadlines))} – ${fmtDay(Math.max(...deadlines))}` : '';
+  const prioPos = (c: Card) => c.priority?.position ?? 999;
+  const cardSort: ((a: Card, b: Card) => number) | undefined =
+    sortBy === 'due' ? (a, b) => (a.deadline ? +new Date(a.deadline) : Infinity) - (b.deadline ? +new Date(b.deadline) : Infinity)
+    : sortBy === 'priority' ? (a, b) => prioPos(a) - prioPos(b)
+    : sortBy === 'title' ? (a, b) => a.title.localeCompare(b.title)
+    : sortBy === 'newest' ? (a, b) => +new Date(b.created_at) - +new Date(a.created_at)
+    : undefined;
+
+  const saveTitle = async () => {
+    const t = titleDraft.trim();
+    setEditingTitle(false);
+    if (!t || t === board.title) return;
+    try {
+      const { data } = await api.put(`/api/boards/${board.id}`, { title: t });
+      setBoard((b) => (b ? { ...b, title: data.title } : b));
+    } catch { /* keep old title */ }
+  };
+
+  const addNewTask = async () => {
+    const first = [...board.lists].sort((a, b) => a.position - b.position)[0];
+    if (!first) return;
+    setAddingTask(true);
+    try {
+      const { data } = await api.post<Card>(`/api/lists/${first.id}/cards`, { title: 'New task' });
+      setBoard((b) => (b ? { ...b, lists: b.lists.map((l) => (l.id === first.id ? { ...l, cards: [...l.cards.filter((c) => c.id !== data.id), data] } : l)) } : b));
+      setSelectedCard(data);
+    } finally { setAddingTask(false); }
+  };
 
   return (
-    <Layout collapseSidebar>
+    <Layout collapseSidebar boardsPanel>
       <div className="board-page" style={{ '--board-color': board.color } as React.CSSProperties}>
         <div className="board-page-header">
           <div className="board-page-title-row">
-            <div className="board-dot" style={{ background: board.color }} />
-            <h1 className="board-page-title">{board.title}</h1>
+            <div className="board-title-block">
+              <div className="board-title-line">
+                <span className="board-dot" style={{ background: board.color }} />
+                {editingTitle ? (
+                  <input className="board-title-input" autoFocus value={titleDraft}
+                    onChange={(e) => setTitleDraft(e.target.value)}
+                    onBlur={saveTitle}
+                    onKeyDown={(e) => { if (e.key === 'Enter') saveTitle(); if (e.key === 'Escape') setEditingTitle(false); }}
+                    aria-label="Board title" />
+                ) : (
+                  <h1 className="board-page-title">{board.title}</h1>
+                )}
+                {isOwner && !editingTitle && (
+                  <button className="board-title-edit" onClick={() => { setTitleDraft(board.title); setEditingTitle(true); }} aria-label="Rename board" title="Rename board">
+                    <Pencil size={15} />
+                  </button>
+                )}
+              </div>
+              <p className="board-meta">
+                {timeline && <span><em>Timeline</em> {timeline}</span>}
+                <span><em>Owner</em> {board.owner?.full_name || board.owner?.username}</span>
+                <span><em>Tasks</em> {taskTotal}</span>
+                {board.description && <span className="board-meta-desc">{board.description}</span>}
+              </p>
+            </div>
 
             {/* Stacked member avatars */}
             <div className="board-member-avatars" ref={avatarsRef}>
@@ -468,8 +532,9 @@ export default function BoardDetailPage() {
               <button
                 className={`board-members-link${invitePanelOpen ? ' board-members-link--active' : ''}`}
                 onClick={openInvitePanel}
+                title="Invite"
               >
-                <Link2 size={15} /> Invite
+                <Link2 size={16} /><span className="sr-only">Invite</span>
               </button>
               {invitePanelOpen && (
                 <div className="board-panel invite-panel">
@@ -557,17 +622,17 @@ export default function BoardDetailPage() {
 
             {/* Board tools: priorities / activity / archive */}
             <div className="board-header-action board-tools" ref={toolsRef}>
-              <button className={`board-members-link${tool === 'priorities' ? ' board-members-link--active' : ''}`} onClick={() => openTool('priorities')}>
-                <Flag size={15} /> Priorities
+              <button className={`board-members-link${tool === 'priorities' ? ' board-members-link--active' : ''}`} onClick={() => openTool('priorities')} title="Priorities">
+                <Flag size={16} /><span className="sr-only">Priorities</span>
               </button>
-              <button className={`board-members-link${tool === 'activity' ? ' board-members-link--active' : ''}`} onClick={() => openTool('activity')}>
-                <History size={15} /> Activity
+              <button className={`board-members-link${tool === 'activity' ? ' board-members-link--active' : ''}`} onClick={() => openTool('activity')} title="Activity">
+                <History size={16} /><span className="sr-only">Activity</span>
               </button>
-              <button className={`board-members-link${tool === 'media' ? ' board-members-link--active' : ''}`} onClick={() => openTool('media')}>
-                <Images size={15} /> Media
+              <button className={`board-members-link${tool === 'media' ? ' board-members-link--active' : ''}`} onClick={() => openTool('media')} title="Media">
+                <Images size={16} /><span className="sr-only">Media</span>
               </button>
-              <button className={`board-members-link${tool === 'archive' ? ' board-members-link--active' : ''}`} onClick={() => openTool('archive')}>
-                <Archive size={15} /> Archive
+              <button className={`board-members-link${tool === 'archive' ? ' board-members-link--active' : ''}`} onClick={() => openTool('archive')} title="Archived items">
+                <Archive size={16} /><span className="sr-only">Archived items</span>
               </button>
 
               {tool && (
@@ -615,8 +680,9 @@ export default function BoardDetailPage() {
                 <button
                   className={`board-members-link${permsPanelOpen ? ' board-members-link--active' : ''}`}
                   onClick={() => setPermsPanelOpen(!permsPanelOpen)}
+                  title="Permissions"
                 >
-                  <Settings size={15} /> Permissions
+                  <Settings size={16} /><span className="sr-only">Permissions</span>
                 </button>
                 {permsPanelOpen && (
                   <div className="board-panel perms-panel">
@@ -640,30 +706,59 @@ export default function BoardDetailPage() {
             )}
             {isOwner && (
               <button className="board-members-link board-archive-btn" onClick={archiveBoard} title="Archive this board">
-                <Archive size={15} /> Archive board
+                <ArchiveX size={16} /><span className="sr-only">Archive board</span>
               </button>
             )}
           </div>
-          {board.description && <p className="board-page-desc">{board.description}</p>}
-          <BoardToolbar
-            filters={filters}
-            onChange={setFilters}
-            labels={board.labels}
-            priorities={board.priorities ?? []}
-            members={boardMembers.map((m) => m.user)}
-            total={board.lists.reduce((n, l) => n + l.cards.length, 0)}
-            shown={board.lists.reduce((n, l) => n + (cardFilter ? l.cards.filter(cardFilter).length : l.cards.length), 0)}
-          />
+          <div className="board-controls">
+            <div className="view-tabs" role="tablist" aria-label="Board view">
+              <button role="tab" aria-selected={view === 'kanban'} className={view === 'kanban' ? 'is-on' : ''} onClick={() => changeView('kanban')}><Columns3 size={14} /> Kanban</button>
+              <button role="tab" aria-selected={view === 'table'} className={view === 'table' ? 'is-on' : ''} onClick={() => changeView('table')}><Table2 size={14} /> Table</button>
+            </div>
+            <div className="board-controls-right">
+              <BoardToolbar
+                filters={filters}
+                onChange={setFilters}
+                labels={board.labels}
+                priorities={board.priorities ?? []}
+                members={boardMembers.map((m) => m.user)}
+                total={taskTotal}
+                shown={board.lists.reduce((n, l) => n + (cardFilter ? l.cards.filter(cardFilter).length : l.cards.length), 0)}
+              />
+              {view === 'kanban' && (
+                <label className={`sort-by${sortBy !== 'manual' ? ' is-on' : ''}`} title={sortBy !== 'manual' ? 'Dragging is paused while sorted' : undefined}>
+                  <ArrowUpDown size={14} />
+                  <select value={sortBy} onChange={(e) => setSortBy(e.target.value as SortBy)} aria-label="Sort cards">
+                    <option value="manual">Sort by</option>
+                    <option value="due">Due date</option>
+                    <option value="priority">Priority</option>
+                    <option value="title">Title A–Z</option>
+                    <option value="newest">Newest</option>
+                  </select>
+                </label>
+              )}
+              {userPerms.can_add_card && board.lists.length > 0 && (
+                <button className="btn-primary add-task-btn" onClick={addNewTask} disabled={addingTask}>
+                  <Plus size={15} /> Add new task
+                </button>
+              )}
+            </div>
+          </div>
         </div>
 
-        <KanbanBoard
-          board={board}
-          cardFilter={cardFilter}
-          filtersActive={filtersActive(filters)}
-          onCardClick={(card) => setSelectedCard(card)}
-          onBoardChange={setBoard}
-          userPerms={userPerms}
-        />
+        {view === 'kanban' ? (
+          <KanbanBoard
+            board={board}
+            cardFilter={cardFilter}
+            filtersActive={filtersActive(filters) || sortBy !== 'manual'}
+            cardSort={cardSort}
+            onCardClick={(card) => setSelectedCard(card)}
+            onBoardChange={setBoard}
+            userPerms={userPerms}
+          />
+        ) : (
+          <BoardTable board={board} cardFilter={cardFilter} onCardClick={(card) => setSelectedCard(card)} />
+        )}
       </div>
 
       {selectedCard && (

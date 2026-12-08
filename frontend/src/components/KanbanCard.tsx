@@ -1,6 +1,7 @@
-import { GripVertical, CalendarClock, CheckSquare, MessageSquare, Paperclip, AlignLeft } from 'lucide-react';
+import { GripVertical, CalendarClock, CheckSquare, MessageSquare, Paperclip, Flag, RotateCcw } from 'lucide-react';
 import type { Card } from '../types';
 import DeadlineBadge from './DeadlineBadge';
+import { descProgress } from '../utils/descChecklist';
 
 interface Props {
   card: Card;
@@ -8,17 +9,26 @@ interface Props {
   onPointerDownDrag: (e: React.PointerEvent, card: Card, el: HTMLElement) => void;
   isDragging?: boolean;
   dragDisabled?: boolean;
+  idPrefix?: string;
 }
 
 export default function KanbanCard({ card, onClick, onPointerDownDrag, isDragging, dragDisabled }: Props) {
   const items = (card.checklists ?? []).flatMap((c) => c.items);
   const done = items.filter((i) => i.is_done).length;
-  const checklistComplete = items.length > 0 && done === items.length;
+  const dp = descProgress(card.description);
+  // one-line preview: first prose line, markdown/checklist markers stripped
+  const preview = (card.description ?? '').split(/\r?\n/)
+    .map((l) => l.replace(/^\s*(#{1,3}\s+|[-*]\s+|\d+\.\s+|>\s?)?(\[[ xX]?\]\s*)?/, '').replace(/\*\*|`/g, '').trim())
+    .find((l) => l.length > 0) ?? '';
+  const checkTotal = items.length + dp.total;
+  const checkDone = done + dp.done;
+  const pct = card.is_completed ? 100 : checkTotal ? Math.round((checkDone / checkTotal) * 100) : 0;
 
   return (
     <div
       className={`kanban-card${isDragging ? ' is-dragging' : ''}${card.is_completed ? ' kanban-card--done' : ''}`}
       data-card-id={card.id}
+      data-flip-id={card.id}
       onClick={onClick}
       onPointerDown={(e) => {
         if (dragDisabled || e.button !== 0) return;
@@ -33,62 +43,52 @@ export default function KanbanCard({ card, onClick, onPointerDownDrag, isDraggin
       <div className="card-body">
         {card.cover_color && <div className="card-cover" style={{ background: card.cover_color }} />}
 
-        {card.labels.length > 0 && (
-          <div className="card-labels">
-            {card.labels.map((label) => (
-              <span key={label.id} className="card-label-chip" style={{ backgroundColor: label.color }} title={label.name}>
-                {label.name}
+        {(card.priority || card.labels.length > 0 || dp.openRevisions > 0) && (
+          <div className="card-top">
+            {dp.openRevisions > 0 && (
+              <span className="card-rev" title={`${dp.openRevisions} checklist item${dp.openRevisions === 1 ? '' : 's'} need revision`}>
+                <RotateCcw size={10} /> Revision{dp.openRevisions > 1 ? ` ×${dp.openRevisions}` : ''}
               </span>
+            )}
+            {card.priority && (
+              <span className="card-prio" style={{ '--pc': card.priority.color } as React.CSSProperties}>
+                <Flag size={10} /> {card.priority.name}
+              </span>
+            )}
+            {card.labels.slice(0, 2).map((label) => (
+              <span key={label.id} className="card-tag" style={{ '--lc': label.color } as React.CSSProperties} title={label.name}>{label.name}</span>
             ))}
+            {card.labels.length > 2 && <span className="card-tag card-tag--more">+{card.labels.length - 2}</span>}
           </div>
         )}
 
         <span className={`card-title${card.is_completed ? ' completed' : ''}`}>{card.title}</span>
+        {preview && <p className="card-desc">{preview}</p>}
 
-        {card.priority && (
-          <span className="priority-badge" style={{ '--pc': card.priority.color } as React.CSSProperties}>
-            <i /> {card.priority.name}
-          </span>
-        )}
+        <div className="card-progress" aria-hidden="true">
+          <div style={{ width: `${pct}%` }} />
+        </div>
 
         <div className="card-footer">
-          <div className="card-footer-left">
+          <span className="card-pct">{pct}% complete</span>
+          <div className="card-counts">
             {card.deadline && <DeadlineBadge deadline={card.deadline} completed={card.is_completed} />}
-            {card.description && <span className="card-meta" title="Has a description"><AlignLeft size={12} /></span>}
-            {items.length > 0 && (
-              <span className={`card-meta${checklistComplete ? ' card-meta--done' : ''}`} title="Checklist progress">
-                <CheckSquare size={12} /> {done}/{items.length}
-              </span>
-            )}
-            {(card.comment_count ?? 0) > 0 && (
-              <span className="card-meta" title="Comments"><MessageSquare size={12} /> {card.comment_count}</span>
-            )}
-            {(card.attachment_count ?? 0) > 0 && (
-              <span className="card-meta" title="Attachments"><Paperclip size={12} /> {card.attachment_count}</span>
-            )}
-            {card.start_date && !card.deadline && (
-              <span className="card-meta" title="Start date"><CalendarClock size={12} /></span>
-            )}
-          </div>
-          <div className="card-footer-right">
+            {!card.deadline && card.start_date && <span title="Start date"><CalendarClock size={12} /></span>}
+            {checkTotal > 0 && <span title="Checklist"><CheckSquare size={12} /> {checkDone}/{checkTotal}</span>}
+            {(card.comment_count ?? 0) > 0 && <span title="Comments"><MessageSquare size={12} /> {card.comment_count}</span>}
+            {(card.attachment_count ?? 0) > 0 && <span title="Attachments"><Paperclip size={12} /> {card.attachment_count}</span>}
             {card.members.length > 0 && (
               <div className="member-pile">
-                {card.members.slice(0, 3).map((m) => (
+                {card.members.slice(0, 2).map((m) => (
                   <div key={m.id} className="member-avatar-sm" style={{ backgroundColor: m.avatar_color }} title={m.full_name}>
                     {m.full_name[0].toUpperCase()}
                   </div>
                 ))}
-                {card.members.length > 3 && <div className="member-avatar-sm member-overflow">+{card.members.length - 3}</div>}
+                {card.members.length > 2 && <div className="member-avatar-sm member-overflow">+{card.members.length - 2}</div>}
               </div>
             )}
           </div>
         </div>
-
-        {items.length > 0 && (
-          <div className="card-progress" aria-hidden="true">
-            <div style={{ width: `${(done / items.length) * 100}%` }} className={checklistComplete ? 'is-complete' : ''} />
-          </div>
-        )}
       </div>
     </div>
   );

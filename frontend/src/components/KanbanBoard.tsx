@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Plus } from 'lucide-react';
+import { Plus, X } from 'lucide-react';
 import type { Board, Card, List, UserPerms } from '../types';
 import KanbanColumn from './KanbanColumn';
 import type { DragState } from './KanbanColumn';
@@ -11,13 +11,14 @@ interface Props {
   onBoardChange: (board: Board) => void;
   userPerms?: UserPerms;
   cardFilter?: (card: Card) => boolean;
+  cardSort?: (a: Card, b: Card) => number;
   filtersActive?: boolean;
 }
 
 const EDGE = 70;        // px from a scroll edge where auto-scroll starts
 const MAX_SPEED = 18;   // px per frame
 
-export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, filtersActive }: Props) {
+export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, cardSort, filtersActive }: Props) {
   const canAddList = userPerms?.can_add_list ?? true;
   const canEditCard = userPerms?.can_edit_card ?? true;
   const [addingList, setAddingList] = useState(false);
@@ -34,6 +35,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
   const cleanupRef = useRef<(() => void) | null>(null);
   const draggingListId = useRef<number | null>(null);
 
+  const idPrefix = (board.title.replace(/[^a-z0-9]/gi, '').slice(0, 3) || 'TSK').toUpperCase();
   const sortedLists = [...board.lists].sort((a, b) => a.position - b.position);
   const dragDisabled = !!filtersActive || !canEditCard;
 
@@ -48,7 +50,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
     const toList = b.lists.find((l) => l.id === d.overListId);
     if (!fromList || !toList) return;
 
-    const sortedFrom = [...fromList.cards].sort((a, c) => a.position - c.position);
+    const sortedFrom = [...fromList.cards].sort((a, c) => a.position - c.position || a.id - c.id);
     const moved = sortedFrom.find((c) => c.id === d.cardId);
     if (!moved) return;
     const withoutCard = sortedFrom.filter((c) => c.id !== d.cardId);
@@ -64,7 +66,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
       } catch (err) { console.error('card reorder persist failed', err); }
     } else {
       const newFrom = withoutCard.map((c, i) => ({ ...c, position: i }));
-      const sortedTo = [...toList.cards].sort((a, c) => a.position - c.position);
+      const sortedTo = [...toList.cards].sort((a, c) => a.position - c.position || a.id - c.id);
       sortedTo.splice(Math.min(d.overIndex, sortedTo.length), 0, { ...moved, list_id: d.overListId });
       const newTo = sortedTo.map((c, i) => ({ ...c, position: i }));
       onBoardChange({
@@ -105,13 +107,23 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
       }
       const listId = Number(best.dataset.listId);
       const cardsEl = best.querySelector<HTMLElement>('.column-cards');
+      // Use layout positions (offsetTop/offsetHeight), not getBoundingClientRect: the reflow
+      // animation moves cards with transforms, and reading those mid-flight made the target flip-flop.
       let idx = 0, offset = 0;
-      for (const ch of Array.from(cardsEl?.children ?? []) as HTMLElement[]) {
-        if (ch.classList.contains('card-ghost')) { offset = ch.getBoundingClientRect().height + 8; continue; }
-        if (!ch.classList.contains('kanban-card') || ch.classList.contains('is-dragging')) continue;
-        const r = ch.getBoundingClientRect();
-        if (y < r.top - offset + r.height / 2) break;
-        idx++;
+      if (cardsEl) {
+        const cr = cardsEl.getBoundingClientRect();
+        const base = cr.top + cardsEl.clientTop - cardsEl.scrollTop;
+        const cur = dragRef.current;
+        const sameCol = cur?.overListId === listId;
+        for (const ch of Array.from(cardsEl.children) as HTMLElement[]) {
+          if (ch.classList.contains('card-ghost')) { offset = ch.offsetHeight + 8; continue; }
+          if (!ch.classList.contains('kanban-card') || ch.classList.contains('is-dragging')) continue;
+          const top = base + ch.offsetTop - offset;
+          // small dead-zone around the midpoint so hovering right on the line doesn't jitter
+          const bias = sameCol ? (idx < (cur?.overIndex ?? 0) ? -6 : 6) : 0;
+          if (y < top + ch.offsetHeight / 2 + bias) break;
+          idx++;
+        }
       }
       return { listId, idx, cardsEl };
     };
@@ -126,7 +138,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
     };
 
     const place = () => {
-      if (clone) clone.style.transform = `translate3d(${x - offX}px, ${y - offY}px, 0) rotate(2.5deg)`;
+      if (clone) clone.style.transform = `translate3d(${x - offX}px, ${y - offY}px, 0) rotate(3deg) scale(1.04)`;
     };
 
     const loop = () => {
@@ -312,6 +324,8 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
           drag={drag}
           dragDisabled={dragDisabled}
           cardFilter={cardFilter}
+          cardSort={cardSort}
+          idPrefix={idPrefix}
           onCardClick={handleCardClick}
           onCardAdded={handleCardAdded}
           onListUpdated={handleListUpdated}
@@ -339,7 +353,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
             />
             <div className="add-card-actions">
               <button className="btn-primary btn-sm" onClick={handleAddList}>Add list</button>
-              <button className="icon-btn-xs" onClick={() => { setAddingList(false); setNewListTitle(''); }}>✕</button>
+              <button className="icon-btn-xs" onClick={() => { setAddingList(false); setNewListTitle(''); }} aria-label="Cancel"><X size={14} /></button>
             </div>
           </div>
         ) : (

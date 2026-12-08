@@ -1,8 +1,10 @@
 import { useState } from 'react';
-import { Plus, Pencil, Trash2, X, Archive } from 'lucide-react';
+import { useEffect, useRef } from 'react';
+import { Plus, Pencil, Trash2, X, Archive, MoreHorizontal } from 'lucide-react';
 import type { List, Card } from '../types';
 import KanbanCard from './KanbanCard';
 import api from '../api/client';
+import { useFlip } from '../hooks/useFlip';
 
 export interface DragState {
   cardId: number;
@@ -17,6 +19,8 @@ interface Props {
   drag: DragState | null;
   dragDisabled: boolean;
   cardFilter?: (card: Card) => boolean;
+  cardSort?: (a: Card, b: Card) => number;
+  idPrefix?: string;
   onCardClick: (card: Card) => void;
   onCardAdded: (listId: number, card: Card) => void;
   onListUpdated: (list: List) => void;
@@ -31,7 +35,7 @@ interface Props {
 }
 
 export default function KanbanColumn({
-  list, drag, dragDisabled, cardFilter, onCardClick, onCardAdded, onListUpdated, onListDeleted,
+  list, drag, dragDisabled, cardFilter, cardSort, idPrefix, onCardClick, onCardAdded, onListUpdated, onListDeleted,
   onCardPointerDown, onColDragStart, onColDragOver, onColDrop,
   isDragOver, canAddCard = true, canDeleteList = true,
 }: Props) {
@@ -39,8 +43,17 @@ export default function KanbanColumn({
   const [newCardTitle, setNewCardTitle] = useState('');
   const [editingTitle, setEditingTitle] = useState(false);
   const [listTitle, setListTitle] = useState(list.title);
+  const flipRef = useFlip<HTMLDivElement>();
+  const [menuOpen, setMenuOpen] = useState(false);
+  const menuRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!menuOpen) return;
+    const close = (e: MouseEvent) => { if (!menuRef.current?.contains(e.target as Node)) setMenuOpen(false); };
+    document.addEventListener('mousedown', close);
+    return () => document.removeEventListener('mousedown', close);
+  }, [menuOpen]);
 
-  const sortedCards = [...list.cards].sort((a, b) => a.position - b.position);
+  const sortedCards = [...list.cards].sort(cardSort ?? ((a, b) => a.position - b.position || a.id - b.id));
   const visibleCards = cardFilter ? sortedCards.filter(cardFilter) : sortedCards;
   const filtering = visibleCards.length !== sortedCards.length;
 
@@ -58,6 +71,7 @@ export default function KanbanColumn({
         <KanbanCard
           key={card.id}
           card={card}
+          idPrefix={idPrefix}
           isDragging={dragging}
           dragDisabled={dragDisabled}
           onClick={() => onCardClick(card)}
@@ -130,6 +144,7 @@ export default function KanbanColumn({
         }}
       >
         <div className="column-header-left">
+          <span className="col-dot" aria-hidden="true" />
           {editingTitle ? (
             <input
               className="column-title-input"
@@ -145,17 +160,27 @@ export default function KanbanColumn({
           <span className="column-count">{filtering ? `${visibleCards.length}/${sortedCards.length}` : sortedCards.length}</span>
         </div>
         <div className="column-actions">
-          <button className="icon-btn-xs" onClick={() => setEditingTitle(true)} title="Rename"><Pencil size={12} /></button>
-          {canDeleteList && (
-            <>
-              <button className="icon-btn-xs" onClick={handleArchiveList} title="Archive list"><Archive size={12} /></button>
-              <button className="icon-btn-xs danger" onClick={handleDeleteList} title="Delete permanently"><Trash2 size={12} /></button>
-            </>
+          {canAddCard && (
+            <button className="col-btn" onClick={() => setAddingCard(true)} title="Add a card" aria-label={`Add a card to ${list.title}`}><Plus size={15} /></button>
           )}
+          <div className="col-menu-wrap" ref={menuRef}>
+            <button className="col-btn" onClick={() => setMenuOpen((v) => !v)} aria-label="List actions" aria-expanded={menuOpen}><MoreHorizontal size={15} /></button>
+            {menuOpen && (
+              <div className="col-menu" role="menu">
+                <button role="menuitem" onClick={() => { setMenuOpen(false); setEditingTitle(true); }}><Pencil size={13} /> Rename</button>
+                {canDeleteList && (
+                  <>
+                    <button role="menuitem" onClick={() => { setMenuOpen(false); handleArchiveList(); }}><Archive size={13} /> Archive list</button>
+                    <button role="menuitem" className="danger" onClick={() => { setMenuOpen(false); handleDeleteList(); }}><Trash2 size={13} /> Delete permanently</button>
+                  </>
+                )}
+              </div>
+            )}
+          </div>
         </div>
       </div>
 
-      <div className="column-cards">
+      <div className="column-cards" ref={flipRef}>
         {renderCards()}
         {filtering && visibleCards.length === 0 && <p className="column-empty">No matching cards</p>}
       </div>
@@ -179,7 +204,7 @@ export default function KanbanColumn({
           </div>
         ) : (
           <button className="add-card-btn" onClick={() => setAddingCard(true)}>
-            <Plus size={14} /> Add a card
+            <Plus size={14} /> Add new task
           </button>
         )
       )}

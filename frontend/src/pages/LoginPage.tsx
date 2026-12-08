@@ -4,6 +4,7 @@ import { Eye, EyeOff, Loader2, Moon, Sun, ArrowRight, CalendarDays, Users, Shiel
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import api from '../api/client';
+import Logo from '../components/Logo';
 
 const DEMO_ACCOUNTS = [
   { username: 'admin',    password: 'admin123',    role: 'Board owner' },
@@ -106,8 +107,7 @@ export default function LoginPage() {
       <aside className="login-brand">
         <div className="login-brand-top">
           <div className="login-logo">
-            <div className="login-logo-icon">M</div>
-            <span>MEETASCO</span>
+            <Logo />
           </div>
         </div>
 
@@ -136,8 +136,7 @@ export default function LoginPage() {
 
         <div className="login-panel">
           <div className="login-logo login-logo--mobile">
-            <div className="login-logo-icon">M</div>
-            <span>MEETASCO</span>
+            <Logo />
           </div>
 
           <h1 className="login-title">{isLogin ? 'Welcome back' : 'Create your account'}</h1>
@@ -206,7 +205,7 @@ export default function LoginPage() {
           </form>
 
           <p className="login-switch">
-            {isLogin ? "New to MEETASCO?" : 'Already have an account?'}{' '}
+            {isLogin ? "New to meetasco?" : 'Already have an account?'}{' '}
             <button type="button" className="login-link" onClick={() => switchMode(isLogin ? 'register' : 'login')}>
               {isLogin ? 'Create an account' : 'Sign in'}
             </button>

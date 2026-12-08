@@ -1,3 +1,4 @@
+import { CalendarDays } from 'lucide-react';
 import { format, isPast, isToday, isTomorrow, differenceInDays } from 'date-fns';
 
 interface Props {
@@ -28,5 +29,5 @@ export default function DeadlineBadge({ deadline, completed }: Props) {
     label = `${format(date, 'MMM d')}`;
   }
 
-  return <span className={cls}>📅 {label}</span>;
+  return <span className={cls}><CalendarDays size={12} aria-hidden="true" /> {label}</span>;
 }

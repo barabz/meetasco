@@ -1,10 +1,14 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
+import { createPortal } from 'react-dom';
 import { X, Trash2, Check, MessageSquare, Send, Pencil, Paperclip, Download, Plus, Search, Tag, Lock, Flag, Archive, Palette, History } from 'lucide-react';
 import type { Card, User, List, Label, Comment, Attachment, UserPerms, Priority, Activity } from '../types';
 import ChecklistSection from './ChecklistSection';
 import PriorityManager from './PriorityManager';
 import ActivityFeed from './ActivityFeed';
-import { renderMarkdown } from '../utils/markdown';
+import DescriptionView from './DescriptionView';
+import DescEditor from './DescEditor';
+import RevisionModal from './RevisionModal';
+import type { DescItem } from '../utils/descChecklist';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/client';
 import { format, parseISO } from 'date-fns';
@@ -87,6 +91,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
   const [showPriority, setShowPriority] = useState(false);
   const [showCover, setShowCover] = useState(false);
   const [editingDesc, setEditingDesc] = useState(!card.description);
+  const [revItem, setRevItem] = useState<DescItem | null>(null);
   const [rightTab, setRightTab] = useState<'comments' | 'activity'>('comments');
   const [activity, setActivity] = useState<Activity[]>([]);
   const priorityRef = useRef<HTMLDivElement>(null);
@@ -190,6 +195,11 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
     } finally {
       setSaving(false);
     }
+  };
+
+  const saveDesc = async (next: string) => {
+    setDesc(next);
+    await applyNow({ description: next });
   };
 
   const applyNow = async (patch: Record<string, unknown>) => {
@@ -330,8 +340,8 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
 
   const activeLabels = allLabels.filter((l) => cardLabelIds.includes(l.id));
 
-  return (
-    <div className="modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
+  return createPortal(
+    <div className="modal-overlay card-modal-overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <div className="modal-container card-modal">
 
         {/* ── Header ── */}
@@ -677,29 +687,42 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
 
             {/* ── Description (bottom) ── */}
             <div className="modal-field desc-field">
-              <label className="field-label">Description <span className="field-hint">Markdown supported</span></label>
+              <div className="desc-label-row">
+                <label className="field-label">Description</label>
+                {canEditCard && !editingDesc && (
+                  <button className="btn-ghost btn-sm" onClick={() => setEditingDesc(true)}><Pencil size={13} /> Edit</button>
+                )}
+                {editingDesc && canEditCard && desc.trim() && (
+                  <button className="btn-ghost btn-sm" onClick={() => { setEditingDesc(false); saveDesc(desc); }}><Check size={13} /> Done</button>
+                )}
+              </div>
               {editingDesc && canEditCard ? (
-                <textarea
-                  className="modal-textarea"
-                  rows={8}
-                  autoFocus={!!card.description}
-                  placeholder={"Add a description…  Use **bold**, `code`, - lists, # headings"}
+                <DescEditor
                   value={desc}
-                  onChange={(e) => setDesc(e.target.value)}
-                  onBlur={() => { if (desc.trim()) setEditingDesc(false); }}
+                  autoFocus={!!card.description}
+                  onChange={setDesc}
+                  onBlur={() => { if (desc.trim()) { setEditingDesc(false); if (desc !== card.description) saveDesc(desc); } }}
                 />
               ) : desc.trim() ? (
-                <div
-                  className="md-view"
-                  role="button"
-                  tabIndex={0}
-                  title={canEditCard ? 'Click to edit' : undefined}
-                  onClick={() => canEditCard ? setEditingDesc(true) : denyPerm("You don't have permission to edit cards")}
-                  onKeyDown={(e) => { if (e.key === 'Enter' && canEditCard) setEditingDesc(true); }}
-                  dangerouslySetInnerHTML={{ __html: renderMarkdown(desc) }}
+                <DescriptionView
+                  desc={desc}
+                  canEdit={canEditCard}
+                  onChange={saveDesc}
+                  onEdit={() => setEditingDesc(true)}
+                  onOpenItem={setRevItem}
                 />
               ) : (
                 <p className="md-empty">{canEditCard ? '' : 'No description.'}</p>
+              )}
+              {revItem && (
+                <RevisionModal
+                  desc={desc}
+                  item={revItem}
+                  canEdit={canEditCard}
+                  author={me?.full_name || me?.username || 'Someone'}
+                  onSave={saveDesc}
+                  onClose={() => setRevItem(null)}
+                />
               )}
             </div>
           </div>
@@ -822,5 +845,5 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
         </div>
       </div>
     </div>
-  );
+  , document.body);
 }

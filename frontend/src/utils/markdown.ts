@@ -1,7 +1,7 @@
 // Tiny, dependency-free Markdown renderer. All input is HTML-escaped first, so output is safe.
 const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
-function inline(raw: string): string {
+export function inline(raw: string): string {
   let s = esc(raw);
   s = s.replace(/`([^`]+)`/g, '<code>$1</code>');
   s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
