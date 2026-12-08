@@ -1,0 +1,77 @@
+import { useMemo } from 'react';
+import { Check, RotateCcw, CheckCircle2, ChevronRight } from 'lucide-react';
+import { renderMarkdown, inline } from '../utils/markdown';
+import { parseDescription, descProgress, revisionState, toggleLine, type DescItem } from '../utils/descChecklist';
+
+interface Props {
+  desc: string;
+  canEdit: boolean;
+  onChange: (next: string) => void;     // saves immediately
+  onEdit: () => void;                   // switch to the text editor
+  onOpenItem: (item: DescItem) => void; // open the revision popup
+}
+
+/** Read view of a description: markdown plus clickable checklist items with revision badges. */
+export default function DescriptionView({ desc, canEdit, onChange, onEdit, onOpenItem }: Props) {
+  const blocks = useMemo(() => parseDescription(desc), [desc]);
+  const prog = useMemo(() => descProgress(desc), [desc]);
+  const pct = prog.total ? Math.round((prog.done / prog.total) * 100) : 0;
+
+  const Box = ({ checked, line, label }: { checked: boolean; line: number; label: string }) => (
+    <button
+      type="button"
+      role="checkbox"
+      aria-checked={checked}
+      aria-label={label}
+      className={`dc-box${checked ? ' is-on' : ''}`}
+      disabled={!canEdit}
+      onClick={(e) => { e.stopPropagation(); onChange(toggleLine(desc, line)); }}
+    >
+      {checked && <Check size={12} strokeWidth={3} />}
+    </button>
+  );
+
+  return (
+    <div className="md-view dc-view">
+      {prog.total > 0 && (
+        <div className="dc-progress" aria-label={`Checklist ${prog.done} of ${prog.total} done`}>
+          <span>{prog.done}/{prog.total} checked</span>
+          {prog.openRevisions > 0 && <span className="dc-rev-count"><RotateCcw size={11} /> {prog.openRevisions} in revision</span>}
+          <div className="dc-bar"><i style={{ width: `${pct}%` }} /></div>
+        </div>
+      )}
+      {blocks.map((b, i) => {
+        if (b.kind === 'md') {
+          return b.text.trim()
+            ? <div key={i} className="dc-md" onClick={() => canEdit && onEdit()} dangerouslySetInnerHTML={{ __html: renderMarkdown(b.text) }} />
+            : null;
+        }
+        const it = b.item;
+        const rs = revisionState(it);
+        return (
+          <div key={i} className={`dc-item${it.checked ? ' is-done' : ''}${rs === 'open' ? ' is-rev' : ''}`}>
+            <div className="dc-row">
+              <Box checked={it.checked} line={it.line} label={it.text} />
+              <button type="button" className="dc-text" onClick={() => onOpenItem(it)} title="Open to pass or request a revision">
+                <span dangerouslySetInnerHTML={{ __html: inline(it.text) || '<em>Untitled item</em>' }} />
+                {rs === 'open' && <span className="dc-badge dc-badge--open"><RotateCcw size={10} /> Revision{it.notes.length > 1 ? ` ×${it.notes.length}` : ''}</span>}
+                {rs === 'resolved' && <span className="dc-badge dc-badge--ok"><CheckCircle2 size={10} /> Revised</span>}
+                <ChevronRight size={14} className="dc-chev" />
+              </button>
+            </div>
+            {it.subs.length > 0 && (
+              <div className="dc-subs">
+                {it.subs.map((s) => (
+                  <div key={s.line} className={`dc-sub${s.checked ? ' is-done' : ''}`}>
+                    <Box checked={s.checked} line={s.line} label={s.text} />
+                    <span dangerouslySetInnerHTML={{ __html: inline(s.text) }} />
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        );
+      })}
+    </div>
+  );
+}

@@ -5,6 +5,7 @@ import api from '../api/client';
 import type { BoardSummary } from '../types';
 import { useAuth } from '../context/AuthContext';
 import Layout from '../components/Layout';
+import HomeDashboard from '../components/HomeDashboard';
 
 const COLORS = ['#D97757', '#C46644', '#7B8C60', '#5A90A8', '#B85040', '#CBCADB'];
 const RECENT_KEY = 'taskboard_recent';
@@ -22,9 +23,10 @@ export function trackBoardView(id: number, title: string, color: string) {
   } catch {}
 }
 
-function BoardCard({ board, onNavigate }: { board: BoardSummary; onNavigate: (id: number) => void }) {
+function BoardCard({ board, onNavigate, index = 0 }: { board: BoardSummary; onNavigate: (id: number) => void; index?: number }) {
   return (
-    <div className="board-card" onClick={() => onNavigate(board.id)}>
+    <div className="board-card" onClick={() => onNavigate(board.id)} style={{ '--i': index, '--bc': board.color } as React.CSSProperties}
+      role="link" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') onNavigate(board.id); }}>
       <div className="board-card-accent" style={{ background: board.color }} />
       <div className="board-card-body">
         <h3 className="board-card-title">{board.title}</h3>
@@ -38,11 +40,16 @@ function BoardCard({ board, onNavigate }: { board: BoardSummary; onNavigate: (id
 function BoardGrid({ boards, onNavigate }: { boards: BoardSummary[]; onNavigate: (id: number) => void }) {
   return (
     <div className="boards-grid">
-      {boards.map((board) => (
-        <BoardCard key={board.id} board={board} onNavigate={onNavigate} />
+      {boards.map((board, i) => (
+        <BoardCard key={board.id} board={board} onNavigate={onNavigate} index={i} />
       ))}
     </div>
   );
+}
+
+function greeting() {
+  const h = new Date().getHours();
+  return h < 12 ? 'Good morning' : h < 18 ? 'Good afternoon' : 'Good evening';
 }
 
 export default function HomePage() {
@@ -107,6 +114,14 @@ export default function HomePage() {
   return (
     <Layout>
       <div className="home-page">
+        <div className="page-head">
+          <div>
+            <h1 className="page-title">{greeting()}, {user?.full_name?.split(' ')[0] ?? user?.username}</h1>
+            <p className="page-sub">Here's what's moving across your boards today.</p>
+          </div>
+          <button className="btn-primary" onClick={() => setShowCreate(true)}><Plus size={15} /> New board</button>
+        </div>
+
         {/* Your Boards */}
         <section className="home-section">
           <div className="home-section-header">
@@ -158,11 +173,13 @@ export default function HomePage() {
               </div>
             )}
 
-            {!loading && boards.map((board) => (
-              <BoardCard key={board.id} board={board} onNavigate={handleNavigate} />
+            {!loading && boards.map((board, i) => (
+              <BoardCard key={board.id} board={board} onNavigate={handleNavigate} index={i + 1} />
             ))}
           </div>
         </section>
+
+        <HomeDashboard boardCount={boards.length} ownCount={ownBoards.length} />
 
         {/* Recently Viewed */}
         {recentBoards.length > 0 && (
