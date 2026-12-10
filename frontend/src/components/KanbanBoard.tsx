@@ -20,15 +20,18 @@ interface Props {
   onManageList?: (list: List) => void;
   /** a list rule refused a move or a new card */
   onRuleError?: (message: string) => void;
+  /** 0.5–1.3: scales lists and cards (the board itself still fills the screen) */
+  zoom?: number;
 }
 
 const EDGE = 70;        // px from a scroll edge where auto-scroll starts
 const MAX_SPEED = 18;   // px per frame
 
-export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, cardSort, filtersActive, hideAddList, canManageLists = false, onManageList, onRuleError }: Props) {
+export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, cardSort, filtersActive, hideAddList, canManageLists = false, onManageList, onRuleError, zoom = 1 }: Props) {
   const canAddList = userPerms?.can_add_list ?? true;
   const canEditCard = userPerms?.can_edit_card ?? true;
   const [addingList, setAddingList] = useState(false);
+  const listLock = useRef(false);
   const [newListTitle, setNewListTitle] = useState('');
   const [dropOverListId, setDropOverListId] = useState<number | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
@@ -298,7 +301,8 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
 
   // ── List actions ──────────────────────────────────────────────────────────
   const handleAddList = async () => {
-    if (!newListTitle.trim()) return;
+    if (!newListTitle.trim() || listLock.current) return;
+    listLock.current = true;
     try {
       const { data } = await api.post(`/api/boards/${board.id}/lists`, { title: newListTitle.trim() });
       onBoardChange({ ...board, lists: [...board.lists, { ...data, cards: [] }] });
@@ -306,7 +310,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
       setAddingList(false);
     } catch (err) {
       console.error(err);
-    }
+    } finally { listLock.current = false; }
   };
 
   const handleCardAdded = (listId: number, card: Card) => {
@@ -352,6 +356,8 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
     <div
       className="kanban-board"
       ref={containerRef}
+      style={{ '--bz': zoom } as React.CSSProperties}
+      data-zoomed={zoom !== 1 || undefined}
     >
       {sortedLists.map((list) => (
         <KanbanColumn
@@ -397,7 +403,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
           </div>
         ) : (
           <button className="add-list-btn" onClick={() => setAddingList(true)}>
-            <Plus size={16} /> Add a list
+            <Plus size={16} /> Add new list
           </button>
         )
       )}

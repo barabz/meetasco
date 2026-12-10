@@ -7,6 +7,7 @@ import {
 import { format, parseISO, differenceInCalendarDays } from 'date-fns';
 import Layout from '../components/Layout';
 import api from '../api/client';
+import Loader from '../components/Loader';
 
 interface BoardUse { id: number; title: string; color: string; used: number; limit: number | null }
 interface Payment {
@@ -70,7 +71,7 @@ export default function BillingPage() {
     }
   };
 
-  if (!data) return <Layout><div className="billing-page"><p className="panel-empty">Loading…</p></div></Layout>;
+  if (!data) return <Layout><div className="billing-page"><Loader size="lg" label="Loading your plan" /></div></Layout>;
 
   const daysLeft = data.pro_until ? Math.max(0, differenceInCalendarDays(parseISO(data.pro_until), new Date())) : 0;
   const pendingRef = data.payments.find((p) => p.status === 'pending')?.reference;

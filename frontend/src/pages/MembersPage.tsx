@@ -5,6 +5,7 @@ import type { User, Board, Card } from '../types';
 import Layout from '../components/Layout';
 import api from '../api/client';
 import { format, parseISO, isPast } from 'date-fns';
+import Loader from '../components/Loader';
 
 interface MemberWithCards {
   user: User;
@@ -207,7 +208,7 @@ export default function MembersPage() {
         </div>
 
         {loading ? (
-          <p className="members-loading">Loading…</p>
+          <Loader size="lg" label="Loading members" />
         ) : (
           <div className="members-list">
             {filteredTeams.length === 0 && (

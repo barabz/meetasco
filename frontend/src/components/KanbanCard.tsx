@@ -58,7 +58,8 @@ export default function KanbanCard({ card, onClick, onPointerDownDrag, isDraggin
         )}
 
         <span className={`card-title${card.is_completed ? ' completed' : ''}`}>{card.title}</span>
-        {preview && <p className="card-desc">{preview}</p>}
+        {/* the description line is hidden on cards, but its space is kept so cards keep their rhythm */}
+        {preview && <div className="card-desc-space" aria-hidden="true" />}
 
         <div className="card-progress" aria-hidden="true">
           <div style={{ width: `${pct}%` }} />

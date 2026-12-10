@@ -3,6 +3,7 @@ import { Check, X, Infinity as InfinityIcon } from 'lucide-react';
 import api from '../../api/client';
 import { RequestsInsights } from './InsightSections';
 import { type LimitRequest, type TabProps, errMsg, initials, timeAgo } from './shared';
+import Loader from '../../components/Loader';
 
 interface Props extends TabProps {
   defaultLimit: number;
@@ -91,7 +92,7 @@ export default function RequestsTab({ canEdit, notify, defaultLimit, onChanged }
       <p className="admin-section-sub">
         Owners ask here when their board hits its collaborator limit. Approve with a free month of Pro (unlimited collaborators), or a higher fixed limit. Owners can also just pay for Pro themselves on the Billing page.
       </p>
-      {rows === null ? <p className="admin-empty">Loading…</p> : rows.length === 0 ? (
+      {rows === null ? <Loader label="Loading requests" /> : rows.length === 0 ? (
         <p className="admin-empty">{filter === 'pending' ? 'No pending requests.' : 'No requests yet.'}</p>
       ) : (
         <div className="adm-requests">

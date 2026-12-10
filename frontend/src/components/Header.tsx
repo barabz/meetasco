@@ -71,9 +71,9 @@ export default function Header() {
               </div>
               <div className="user-dropdown-divider" />
               <button className="user-dropdown-item" onClick={() => { setDropdownOpen(false); navigate('/billing'); }}><Sparkles size={15} /><span>Plan &amp; billing</span></button>
-              <button className="user-dropdown-item" onClick={() => setDropdownOpen(false)}><Settings size={15} /><span>Settings</span></button>
-              <button className="user-dropdown-item" onClick={() => setDropdownOpen(false)}><Activity size={15} /><span>Activity</span></button>
-              <button className="user-dropdown-item" onClick={() => setDropdownOpen(false)}><ClipboardList size={15} /><span>Tasks History</span></button>
+              <button className="user-dropdown-item" onClick={() => { setDropdownOpen(false); navigate('/settings'); }}><Settings size={15} /><span>Settings</span></button>
+              <button className="user-dropdown-item" onClick={() => { setDropdownOpen(false); navigate('/activity'); }}><Activity size={15} /><span>Activity</span></button>
+              <button className="user-dropdown-item" onClick={() => { setDropdownOpen(false); navigate('/tasks'); }}><ClipboardList size={15} /><span>Tasks History</span></button>
               <div className="user-dropdown-divider" />
               <button className="user-dropdown-item user-dropdown-item--danger" onClick={handleLogout}><LogOut size={15} /><span>Logout</span></button>
             </div>

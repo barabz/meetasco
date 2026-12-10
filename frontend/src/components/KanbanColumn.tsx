@@ -50,6 +50,8 @@ export default function KanbanColumn({
   const flipRef = useFlip<HTMLDivElement>();
   const { checkSimilar } = useDuplicates();
   const [menuOpen, setMenuOpen] = useState(false);
+  const addLock = useRef(false);
+  const [addBusy, setAddBusy] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!menuOpen) return;
@@ -92,7 +94,9 @@ export default function KanbanColumn({
   };
 
   const handleAddCard = async () => {
-    if (!newCardTitle.trim()) return;
+    if (!newCardTitle.trim() || addLock.current) return;   // one request at a time, however fast you click
+    addLock.current = true;
+    setAddBusy(true);
     try {
       const { data } = await api.post(`/api/lists/${list.id}/cards`, { title: newCardTitle.trim() });
       onCardAdded(list.id, data);
@@ -102,6 +106,9 @@ export default function KanbanColumn({
     } catch (err) {
       const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
       if (detail) onRuleError?.(detail); else console.error(err);
+    } finally {
+      addLock.current = false;
+      setAddBusy(false);
     }
   };
 
@@ -215,7 +222,7 @@ export default function KanbanColumn({
               onKeyDown={(e) => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAddCard(); } if (e.key === 'Escape') { setAddingCard(false); setNewCardTitle(''); } }}
             />
             <div className="add-card-actions">
-              <button className="btn-primary btn-sm" onClick={handleAddCard}>Add card</button>
+              <button className="btn-primary btn-sm" onClick={handleAddCard} disabled={addBusy}>{addBusy ? 'Adding…' : 'Add card'}</button>
               <button className="icon-btn-xs" onClick={() => { setAddingCard(false); setNewCardTitle(''); }}><X size={16} /></button>
             </div>
           </div>

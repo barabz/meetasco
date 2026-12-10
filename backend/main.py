@@ -10,7 +10,7 @@ from jose import JWTError, jwt
 import os, uuid, secrets, re, contextvars
 from datetime import datetime, timedelta, timezone
 
-import models, schemas, auth, sysutil, billing, similarity
+import models, schemas, auth, sysutil, billing, similarity, demo_copy
 from sqlalchemy.orm import object_session
 from database import engine, get_db
 from websocket_manager import manager
@@ -271,9 +271,19 @@ def register(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
         raise HTTPException(403, "Registration is currently closed. Ask a system admin for access.")
     user_in.username = (user_in.username or "").strip()
     user_in.email = (user_in.email or "").strip().lower()
+    if user_in.first_name is not None or user_in.last_name is not None:
+        first = " ".join((user_in.first_name or "").split())
+        last = " ".join((user_in.last_name or "").split())
+        if not first:
+            raise HTTPException(400, "Enter your first name.")
+        if not last:
+            raise HTTPException(400, "Enter your last name.")
+        if len(first) > 50 or len(last) > 50:
+            raise HTTPException(400, "First and last name can be up to 50 characters each.")
+        user_in.full_name = f"{first} {last}"
     user_in.full_name = " ".join((user_in.full_name or "").split())
     if not user_in.full_name or len(user_in.full_name) > 100:
-        raise HTTPException(400, "Enter your full name (up to 100 characters).")
+        raise HTTPException(400, "Enter your name (up to 100 characters).")
     if not re.fullmatch(r"[A-Za-z0-9._-]{3,30}", user_in.username):
         raise HTTPException(400, "Username must be 3–30 characters: letters, numbers, dots, dashes or underscores.")
     if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]{2,}", user_in.email) or len(user_in.email) > 100:
@@ -394,6 +404,108 @@ def me(current_user: models.User = Depends(auth.get_current_user)):
     return current_user
 
 
+# ── My account: profile, password, activity, task history ─────────────────────
+class ProfileIn(BaseModel):
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
+    email: Optional[str] = None
+    avatar_color: Optional[str] = None
+
+
+class PasswordChangeIn(BaseModel):
+    current_password: str
+    new_password: str
+    confirm_password: str
+
+
+@app.put("/api/me", response_model=schemas.UserOut)
+def update_me(body: ProfileIn, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    ch = body.model_dump(exclude_unset=True)
+    if "first_name" in ch or "last_name" in ch:
+        first = " ".join((ch.get("first_name") or "").split())
+        last = " ".join((ch.get("last_name") or "").split())
+        if not first or not last:
+            raise HTTPException(400, "Enter both your first and last name.")
+        if len(first) > 50 or len(last) > 50:
+            raise HTTPException(400, "First and last name can be up to 50 characters each.")
+        current_user.full_name = f"{first} {last}"
+    if "email" in ch:
+        email = (ch["email"] or "").strip().lower()
+        if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]{2,}", email) or len(email) > 100:
+            raise HTTPException(400, "Enter a valid email address.")
+        if db.query(models.User).filter(func.lower(models.User.email) == email, models.User.id != current_user.id).first():
+            raise HTTPException(400, "Another account already uses that email.")
+        if current_user.google_sub and email != current_user.email:
+            current_user.google_sub = None        # a different email unlinks Google; they can link again by signing in with Google
+        current_user.email = email
+    if "avatar_color" in ch:
+        if not re.fullmatch(r"#[0-9a-fA-F]{6}", ch["avatar_color"] or ""):
+            raise HTTPException(400, "Pick one of the colours.")
+        current_user.avatar_color = ch["avatar_color"]
+    sysutil.syslog(db, current_user, "user.profile_updated", "user", current_user.id, current_user.username)
+    db.commit()
+    db.refresh(current_user)
+    return current_user
+
+
+@app.post("/api/me/password", response_model=schemas.Token)
+def change_password(body: PasswordChangeIn, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    if not auth.verify_password(body.current_password, current_user.hashed_password):
+        raise HTTPException(400, "Your current password is wrong.")
+    if body.new_password != body.confirm_password:
+        raise HTTPException(400, "The two new passwords don’t match.")
+    if body.new_password == body.current_password:
+        raise HTTPException(400, "Choose a password you haven’t used just now.")
+    auth.check_password(body.new_password, current_user.username, int(sysutil.get_settings(db)["min_password_length"]))
+    current_user.hashed_password = auth.hash_password(body.new_password)
+    current_user.token_version = (current_user.token_version or 0) + 1      # other devices are signed out
+    sysutil.syslog(db, current_user, "user.password_changed", "user", current_user.id, current_user.username)
+    db.commit()
+    db.refresh(current_user)
+    return {"access_token": auth.token_for(current_user), "token_type": "bearer", "user": current_user}
+
+
+@app.get("/api/me/activity")
+def my_activity(limit: int = 60, before_id: Optional[int] = None, board_id: Optional[int] = None,
+                db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    q = db.query(models.Activity).filter(models.Activity.user_id == current_user.id)
+    if board_id:
+        q = q.filter(models.Activity.board_id == board_id)
+    if before_id:
+        q = q.filter(models.Activity.id < before_id)
+    rows = q.order_by(models.Activity.id.desc()).limit(min(max(limit, 1), 200)).all()
+    titles = dict(db.query(models.Board.id, models.Board.title).filter(models.Board.id.in_({r.board_id for r in rows if r.board_id})).all())
+    out = []
+    for r in rows:
+        d = schemas.ActivityOut.model_validate(r).model_dump()
+        d["board_title"] = titles.get(r.board_id, "")
+        out.append(d)
+    return out
+
+
+@app.get("/api/me/tasks")
+def my_tasks(db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    """Every card you're assigned to on boards you can still open (newest activity first)."""
+    mine = db.query(models.BoardMember.board_id).filter(models.BoardMember.user_id == current_user.id)
+    cards = (db.query(models.Card)
+             .join(models.card_members, models.card_members.c.card_id == models.Card.id)
+             .join(models.List, models.List.id == models.Card.list_id)
+             .join(models.Board, models.Board.id == models.List.board_id)
+             .filter(models.card_members.c.user_id == current_user.id, models.List.board_id.in_(mine),
+                     models.Board.is_archived.is_(False))
+             .order_by(models.Card.updated_at.desc()).limit(500).all())
+    done_lists = {"done", "completed", "complete", "closed", "shipped", "finished", "released"}
+    out = []
+    for c in cards:
+        out.append({
+            "id": c.id, "title": c.title, "board_id": c.list.board_id, "board_title": c.list.board.title, "board_color": c.list.board.color,
+            "list": c.list.title, "deadline": c.deadline, "start_date": c.start_date, "created_at": c.created_at, "updated_at": c.updated_at,
+            "is_completed": bool(c.is_completed) or c.list.title.strip().lower() in done_lists, "is_archived": c.is_archived,
+            "priority": {"name": c.priority.name, "color": c.priority.color} if c.priority else None,
+        })
+    return out
+
+
 @app.get("/api/users", response_model=List[schemas.UserOut])
 def list_users(db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
     return db.query(models.User).all()
@@ -453,18 +565,59 @@ def get_deadlines(db: Session = Depends(get_db), current_user: models.User = Dep
 # ── Boards ────────────────────────────────────────────────────────────────────
 @app.get("/api/boards", response_model=List[schemas.BoardSummary])
 def list_boards(archived: bool = False, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    if not archived:
+        demo_copy.ensure_copies(db, current_user)      # everyone gets a private copy of each demo board
     mine = (
         db.query(models.Board)
         .join(models.BoardMember, models.BoardMember.board_id == models.Board.id)
         .filter(models.BoardMember.user_id == current_user.id, models.Board.is_archived.is_(archived))
         .all()
     )
-    if archived:
-        return mine
-    have = {b.id for b in mine}
-    demos = (db.query(models.Board).filter(models.Board.is_demo.is_(True), models.Board.is_archived.is_(False))
-             .order_by(models.Board.id).all())
-    return mine + [b for b in demos if b.id not in have]
+    return mine
+
+
+@app.get("/api/boards/{board_id}/my-copy")
+def my_demo_copy(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    """For someone opening a demo board they aren't a member of: their private copy (made if needed)."""
+    board = _get_board_or_404(board_id, db)
+    if not board.is_demo:
+        raise HTTPException(404, "Not a demo board")
+    member = db.query(models.BoardMember).filter(models.BoardMember.board_id == board_id, models.BoardMember.user_id == current_user.id).first()
+    if member or board.owner_id == current_user.id:
+        return {"id": board.id}
+    return {"id": demo_copy.make_copy(db, board, current_user).id}
+
+
+STARTER_LISTS = [
+    # (title, colour, description, auto_complete, reopen_on_leave)
+    ("To do", "#94a3b8", "Everything that still needs doing.", False, False),
+    ("In progress", "#3b82f6", "What the team is working on right now.", False, False),
+    ("Revision", "#f97316", "Sent back with changes to make.", False, False),
+    ("Done", "#22c55e", "Finished work. Cards are marked done when they arrive.", True, True),
+]
+WELCOME_CARD = """Welcome to your new board! This card shows how things work. Delete it whenever you like.
+
+## Try it
+- [ ] Drag this card to **In progress**
+- [ ] Click the card to add a due date, labels or people
+- [ ] Move it to **Done**: it gets marked as finished automatically
+
+Use **Add new list** to make your own lists, and the ⋯ on any list to rename it or set its rules."""
+
+
+def _starter_lists(board: models.Board, user: models.User, db: Session):
+    """New boards start with a simple workflow and one card that explains it."""
+    first = None
+    for i, (title, color, desc, auto_done, reopen) in enumerate(STARTER_LISTS):
+        lst = models.List(board_id=board.id, title=title, position=i, color=color, description=desc,
+                          auto_complete=auto_done, reopen_on_leave=reopen)
+        db.add(lst)
+        db.flush()
+        first = first or lst
+    card = models.Card(list_id=first.id, title="Start here: how this board works", description=WELCOME_CARD, position=0)
+    db.add(card)
+    db.flush()
+    card.members.append(user)
 
 
 @app.post("/api/boards", response_model=schemas.BoardOut)
@@ -476,6 +629,7 @@ def create_board(board_in: schemas.BoardCreate, db: Session = Depends(get_db), c
     db.add(membership)
     for i, p in enumerate(sysutil.get_settings(db)["default_priorities"]):
         db.add(models.Priority(board_id=board.id, name=p["name"], color=p["color"], position=i))
+    _starter_lists(board, current_user, db)
     _log(db, board.id, current_user, "board.created", "board", board.id, board.title)
     db.commit()
     db.refresh(board)

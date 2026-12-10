@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { UserPlus, AlertCircle } from 'lucide-react';
 import api from '../api/client';
+import Loader from '../components/Loader';
 
 interface InviteInfo {
   board_id: number;
@@ -49,7 +50,7 @@ export default function InvitePage() {
     return (
       <div className="invite-page">
         <div className="invite-card">
-          <p className="invite-loading">Loading invite...</p>
+          <Loader size="lg" label="Loading invite" />
         </div>
       </div>
     );

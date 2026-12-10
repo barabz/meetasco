@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { File as FileIcon, FileText, Image as ImageIcon, Download } from 'lucide-react';
 import { formatDistanceToNow, parseISO } from 'date-fns';
 import api from '../api/client';
+import Loader from './Loader';
 
 interface MediaFile { id: number; filename: string; size: number; content_type: string; url: string; uploader: string; created_at: string }
 interface Group { card_id: number; card_title: string; list_title: string; files: MediaFile[] }
@@ -21,7 +22,7 @@ export default function MediaPanel({ boardId, onOpenCard }: { boardId: number; o
     .map((g) => ({ ...g, files: g.files.filter((f) => filter === 'all' || (filter === 'images') === isImage(f)) }))
     .filter((g) => g.files.length), [data, filter]);
 
-  if (!data) return <p className="panel-empty">Loading…</p>;
+  if (!data) return <Loader size="sm" label="Loading files" className="panel-loader" />;
   if (data.total_files === 0) return <p className="panel-empty">No files have been attached to cards on this board yet.</p>;
 
   return (

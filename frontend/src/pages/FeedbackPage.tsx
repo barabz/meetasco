@@ -5,6 +5,7 @@ import api from '../api/client';
 import Layout from '../components/Layout';
 import RichDescEditor, { type RichDescEditorHandle } from '../components/RichDescEditor';
 import { renderMarkdown } from '../utils/markdown';
+import Loader from '../components/Loader';
 
 type Kind = 'bug' | 'suggestion' | 'other';
 interface Feedback {
@@ -128,7 +129,7 @@ export default function FeedbackPage() {
 
           <section className="fb-card fb-mine" aria-labelledby={`${uid}-mine`}>
             <h2 id={`${uid}-mine`}>Your feedback</h2>
-            {mine === null ? <p className="panel-empty">Loading…</p> : mine.length === 0 ? (
+            {mine === null ? <Loader size="sm" label="Loading your feedback" className="panel-loader" /> : mine.length === 0 ? (
               <div className="fb-empty"><Inbox size={22} /><p>Nothing sent yet. What you send shows up here with its status.</p></div>
             ) : (
               <ul className="fb-list">

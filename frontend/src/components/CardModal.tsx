@@ -95,6 +95,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
   const [showCover, setShowCover] = useState(false);
   const [editingDesc, setEditingDesc] = useState(!card.description);
   const [revItem, setRevItem] = useState<DescItem | null>(null);
+  const commentLock = useRef(false);
   const dupCtx = useDuplicates();
   const dupFlags = [...(dupCtx.flagged.get(card.id) ?? [])].sort((a, b) => b.score - a.score);
   const [rightTab, setRightTab] = useState<'comments' | 'activity'>('comments');
@@ -291,8 +292,9 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
 
   // ── Comments ────────────────────────────────────────────────────────────────
   const handleAddComment = async () => {
-    if (!newComment.trim()) return;
-    const { data } = await api.post(`/api/cards/${card.id}/comments`, { content: newComment.trim() });
+    if (!newComment.trim() || commentLock.current) return;
+    commentLock.current = true;
+    const { data } = await api.post(`/api/cards/${card.id}/comments`, { content: newComment.trim() }).finally(() => { commentLock.current = false; });
     setComments((prev) => [...prev, data]);
     setNewComment('');
     setTimeout(() => commentsEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);

@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { ChevronLeft, ChevronRight, Search, Check, CalendarDays, Clock, X } from 'lucide-react';
 import api from '../api/client';
 import Layout from '../components/Layout';
+import Loader from '../components/Loader';
 
 interface Person { id: number; full_name: string; avatar_color: string }
 interface DeadlineItem {
@@ -227,7 +228,7 @@ export default function CalendarPage() {
             <span className="cal2-people"><Avatars people={people} max={4} /></span>
           </div>
 
-          {items === null ? <p className="cal2-loading">Loading…</p> : view === 'month' ? (
+          {items === null ? <Loader label="Loading calendar" className="cal2-loading" /> : view === 'month' ? (
             <div className="cal2-month">
               {DOW.map((d) => <span key={d} className="dow">{d}</span>)}
               {Array.from({ length: 42 }, (_, i) => addDays(mondayOf(new Date(cursor.getFullYear(), cursor.getMonth(), 1)), i)).map((d, i) => {
