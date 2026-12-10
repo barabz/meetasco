@@ -4,12 +4,10 @@ import { Plus, X } from 'lucide-react';
 import api from '../api/client';
 import type { BoardSummary } from '../types';
 import Header from '../components/Header';
-import { useAuth } from '../context/AuthContext';
 
 const COLORS = ['#D97757', '#C46644', '#7B8C60', '#5A90A8', '#B85040', '#CBCADB'];
 
 export default function BoardsPage() {
-  const { user } = useAuth();
   const navigate = useNavigate();
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [loading, setLoading] = useState(true);
