@@ -60,7 +60,7 @@ const PERM_CARDS: PermCard[] = [
   },
 ];
 
-export default function PermissionsModal({ boardId, permissions, onClose, onPermissionsChanged }: Props) {
+export default function PermissionsModal({ boardId, permissions, onPermissionsChanged }: Props) {
   const memberPerm = permissions.find(p => p.role === 'member');
 
   const handleToggle = async (card: PermCard) => {

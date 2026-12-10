@@ -14,8 +14,8 @@ from sqlalchemy.orm import object_session
 from database import engine, get_db
 from websocket_manager import manager
 
-UPLOAD_DIR = os.path.join(os.path.dirname(__file__), "uploads")
-os.makedirs(UPLOAD_DIR, exist_ok=True)
+import storage
+import mimetypes
 
 
 app = FastAPI(title="TaskBoard API")
@@ -28,8 +28,17 @@ app.add_middleware(
     allow_headers=["*"],
 )
 
-from fastapi.staticfiles import StaticFiles
-app.mount("/uploads", StaticFiles(directory=UPLOAD_DIR), name="uploads")
+from fastapi import Response as _Response
+
+
+@app.get("/uploads/{name}")
+def serve_upload(name: str):
+    """Board covers and media previews (public by file name, like the old static folder)."""
+    data = storage.read(name)
+    if data is None:
+        raise HTTPException(404, "File not found")
+    return _Response(content=data, media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
+                     headers={"Cache-Control": "public, max-age=86400"})
 
 
 def _get_board_or_404(board_id: int, db: Session) -> models.Board:
@@ -428,14 +437,10 @@ async def upload_board_cover(board_id: int, file: UploadFile = File(...), db: Se
     if ext not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
         raise HTTPException(400, "Unsupported file type")
     filename = f"board_{board_id}_{int(__import__('time').time())}{ext}"
-    path = os.path.join(UPLOAD_DIR, filename)
     content = await file.read()
-    with open(path, "wb") as f:
-        f.write(content)
+    storage.save(filename, content, file.content_type or "image/" + ext.lstrip("."))
     if board.cover_image_url:
-        old = os.path.join(UPLOAD_DIR, os.path.basename(board.cover_image_url))
-        if os.path.exists(old):
-            os.remove(old)
+        storage.delete(board.cover_image_url)
     board.cover_image_url = f"/uploads/{filename}"
     db.commit()
     db.refresh(board)
@@ -447,9 +452,7 @@ async def remove_board_cover(board_id: int, db: Session = Depends(get_db), curre
     board = _get_board_or_404(board_id, db)
     _assert_board_member(board_id, current_user, db)
     if board.cover_image_url:
-        old = os.path.join(UPLOAD_DIR, os.path.basename(board.cover_image_url))
-        if os.path.exists(old):
-            os.remove(old)
+        storage.delete(board.cover_image_url)
     board.cover_image_url = None
     db.commit()
 
@@ -1418,13 +1421,13 @@ async def upload_attachment(
     card = _card_or_404(card_id, db)
     ext = os.path.splitext(file.filename or "")[1]
     stored_name = f"{uuid.uuid4().hex}{ext}"
-    path = os.path.join(UPLOAD_DIR, stored_name)
     contents = await file.read()
     max_mb = int(sysutil.get_settings(db)["max_upload_mb"])
+    if os.getenv("VERCEL"):
+        max_mb = min(max_mb, 4)          # Vercel functions accept at most 4.5 MB per request
     if len(contents) > max_mb * 1024 * 1024:
         raise HTTPException(413, f"File is too large (limit {max_mb} MB)")
-    with open(path, "wb") as f:
-        f.write(contents)
+    storage.save(stored_name, contents, file.content_type or "application/octet-stream")
     attachment = models.Attachment(
         filename=file.filename or stored_name,
         stored_name=stored_name,
@@ -1447,10 +1450,11 @@ def download_attachment(attachment_id: int, db: Session = Depends(get_db), _: mo
     attachment = db.query(models.Attachment).filter(models.Attachment.id == attachment_id).first()
     if not attachment:
         raise HTTPException(404)
-    path = os.path.join(UPLOAD_DIR, attachment.stored_name)
-    if not os.path.exists(path):
-        raise HTTPException(404, "File not found on disk")
-    return FileResponse(path, filename=attachment.filename, media_type=attachment.content_type)
+    data = storage.read(attachment.stored_name)
+    if data is None:
+        raise HTTPException(404, "File not found")
+    return _Response(content=data, media_type=attachment.content_type or "application/octet-stream",
+                     headers={"Content-Disposition": f"attachment; filename*=UTF-8''{__import__('urllib.parse').parse.quote(attachment.filename)}"})
 
 
 @app.delete("/api/attachments/{attachment_id}", status_code=204)
@@ -1462,9 +1466,7 @@ async def delete_attachment(attachment_id: int, db: Session = Depends(get_db), c
         raise HTTPException(403)
     card = attachment.card
     board_id = card.list.board_id
-    path = os.path.join(UPLOAD_DIR, attachment.stored_name)
-    if os.path.exists(path):
-        os.remove(path)
+    storage.delete(attachment.stored_name)
     _log(db, board_id, current_user, "attachment.removed", "card", card.id, card.title, attachment.filename, card_id=card.id)
     db.delete(attachment)
     db.commit()
@@ -1587,12 +1589,7 @@ def _user_or_404(user_id: int, db: Session) -> models.User:
 
 
 def _remove_file(stored_name: str):
-    path = os.path.join(UPLOAD_DIR, stored_name)
-    if os.path.exists(path):
-        try:
-            os.remove(path)
-        except OSError:
-            pass
+    storage.delete(stored_name)
 
 
 def _purge_board_files(board: models.Board):
@@ -2905,6 +2902,22 @@ def _flag_out(f: models.DuplicateFlag, db: Session) -> dict:
             str(b.id): {"title": similarity.matched_words(b.title, shared), "description": similarity.matched_words(b.description or "", shared)},
         }
     return out
+
+
+# ── Change stamp (used instead of the live connection when deployed on Vercel) ─
+@app.get("/api/boards/{board_id}/version")
+def board_version(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    """A short fingerprint of the board. The page polls it and reloads when it changes."""
+    _assert_board_member(board_id, current_user.id, db)
+    act = db.query(func.max(models.Activity.id)).filter(models.Activity.board_id == board_id).scalar() or 0
+    cards = (db.query(func.count(models.Card.id), func.max(models.Card.updated_at), func.sum(models.Card.position))
+             .join(models.List, models.Card.list_id == models.List.id)
+             .filter(models.List.board_id == board_id).one())
+    lists = db.query(func.count(models.List.id), func.sum(models.List.position)).filter(models.List.board_id == board_id).one()
+    flags = (db.query(func.count(models.DuplicateFlag.id), func.max(models.DuplicateFlag.id))
+             .filter(models.DuplicateFlag.board_id == board_id, models.DuplicateFlag.status == "pending").one())
+    stamp = f"{act}.{cards[0]}.{cards[1].timestamp() if cards[1] else 0}.{cards[2] or 0}.{lists[0]}.{lists[1] or 0}.{flags[0]}.{flags[1] or 0}"
+    return {"version": stamp}
 
 
 # ── Workload ──────────────────────────────────────────────────────────────────

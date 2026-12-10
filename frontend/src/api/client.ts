@@ -1,6 +1,17 @@
 import axios from 'axios';
 
-const api = axios.create({ baseURL: 'http://localhost:8000' });
+/**
+ * Where the API lives.
+ * - Local dev: the FastAPI server on :8000.
+ * - Deployed (Vercel): the same site, because /api/* is routed to the Python function.
+ * VITE_API_URL overrides both.
+ */
+export const API_URL: string = import.meta.env.VITE_API_URL ?? (import.meta.env.DEV ? 'http://localhost:8000' : '');
+
+/** 'ws' = instant updates over a live connection (local server); 'poll' = check for changes every few seconds (Vercel). */
+export const REALTIME: 'ws' | 'poll' = (import.meta.env.VITE_REALTIME as 'ws' | 'poll' | undefined) ?? (import.meta.env.DEV ? 'ws' : 'poll');
+
+const api = axios.create({ baseURL: API_URL });
 
 api.interceptors.request.use((config) => {
   const token = localStorage.getItem('taskboard_token');
