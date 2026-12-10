@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, WebSocket, WebSocketDisconnect, Query
+from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, WebSocket, WebSocketDisconnect, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
@@ -3169,3 +3169,26 @@ async def merge_duplicate(flag_id: int, body: MergeBody, db: Session = Depends(g
     keep = _card_or_404(keep.id, db)
     await manager.broadcast(board.id, {"type": "board_refresh"})
     return {"card": schemas.CardOut.model_validate(keep).model_dump(mode="json"), "archived_id": other.id}
+
+
+# ── Single-page app fallback (deployed on Vercel) ─────────────────────────────
+# Page addresses such as /login or /boards/9 are drawn by the React app, so a direct visit or
+# a reload must get the app's index.html. Vercel routes those paths here; we fetch index.html
+# once from the frontend on the same site and keep it for the life of this instance.
+_spa_index: dict = {}
+
+
+@app.get("/{full_path:path}", include_in_schema=False)
+def spa_fallback(full_path: str, request: Request):
+    if full_path.startswith(("api/", "uploads/", "ws/")) or full_path in ("api", "uploads"):
+        raise HTTPException(404, "Not found")
+    host = request.headers.get("x-forwarded-host") or request.headers.get("host") or ""
+    if not os.getenv("VERCEL") or not host:
+        raise HTTPException(404, "Not found")
+    html = _spa_index.get(host)
+    if html is None:
+        from urllib import request as _rq
+        with _rq.urlopen(f"https://{host}/index.html", timeout=10) as r:
+            html = r.read()
+        _spa_index[host] = html
+    return _Response(content=html, media_type="text/html; charset=utf-8", headers={"Cache-Control": "no-cache"})
