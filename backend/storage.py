@@ -30,8 +30,11 @@ def using_supabase() -> bool:
 def _req(method: str, path: str, body: Optional[bytes] = None, content_type: Optional[str] = None, extra: Optional[dict] = None):
     url, key, _ = _cfg()
     req = request.Request(f"{url}/storage/v1/{path}", data=body, method=method)
-    req.add_header("Authorization", f"Bearer {key}")
     req.add_header("apikey", key)
+    if not key.startswith("sb_"):
+        # legacy service_role keys are JWTs and also go in Authorization;
+        # new sb_secret_ keys must only be sent as `apikey` (Supabase turns them into a service-role token)
+        req.add_header("Authorization", f"Bearer {key}")
     if content_type:
         req.add_header("Content-Type", content_type)
     for k, v in (extra or {}).items():
