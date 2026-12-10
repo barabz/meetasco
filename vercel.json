@@ -4,13 +4,7 @@
   "services": {
     "frontend": {
       "root": "frontend/",
-      "framework": "vite",
-      "routes": [
-        {
-          "src": "^/(?!assets/|brand/|favicon\\.svg$|icons\\.svg$|index\\.html$).*",
-          "transforms": [{ "type": "request.path", "op": "set", "args": "/index.html" }]
-        }
-      ]
+      "framework": "vite"
     },
     "backend": {
       "root": "backend/",
@@ -21,6 +15,10 @@
   "rewrites": [
     { "source": "/api/(.*)", "destination": { "service": "backend" } },
     { "source": "/uploads/(.*)", "destination": { "service": "backend" } },
-    { "source": "/(.*)", "destination": { "service": "frontend" } }
+    { "source": "/assets/(.*)", "destination": { "service": "frontend" } },
+    { "source": "/brand/(.*)", "destination": { "service": "frontend" } },
+    { "source": "/(favicon\\.svg|icons\\.svg|index\\.html)", "destination": { "service": "frontend" } },
+    { "source": "/", "destination": { "service": "frontend" } },
+    { "source": "/(.*)", "destination": { "service": "backend" } }
   ]
 }
