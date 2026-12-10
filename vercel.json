@@ -1,29 +1,23 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
-  "installCommand": "npm ci --prefix frontend",
-  "buildCommand": "npm run build --prefix frontend",
-  "outputDirectory": "frontend/dist",
-  "regions": [
-    "sin1"
-  ],
-  "functions": {
-    "api/index.py": {
-      "includeFiles": "backend/**/*.py",
-      "maxDuration": 30
+  "regions": ["sin1"],
+  "services": {
+    "frontend": {
+      "root": "frontend/",
+      "framework": "vite"
+    },
+    "backend": {
+      "root": "backend/",
+      "framework": "fastapi",
+      "entrypoint": "main:app"
     }
   },
   "rewrites": [
-    {
-      "source": "/api/(.*)",
-      "destination": "/api/index"
-    },
-    {
-      "source": "/uploads/(.*)",
-      "destination": "/api/index"
-    },
-    {
-      "source": "/(.*)",
-      "destination": "/index.html"
-    }
+    { "source": "/api/(.*)", "destination": { "service": "backend" } },
+    { "source": "/uploads/(.*)", "destination": { "service": "backend" } },
+    { "source": "/assets/(.*)", "destination": { "service": "frontend" } },
+    { "source": "/brand/(.*)", "destination": { "service": "frontend" } },
+    { "source": "/(favicon\\.svg|icons\\.svg)", "destination": { "service": "frontend" } },
+    { "source": "/(.*)", "destination": { "service": "frontend", "path": "/index.html" } }
   ]
 }
