@@ -3,10 +3,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+from pydantic import BaseModel
 import json as _json
 from typing import List, Optional
 from jose import JWTError, jwt
-import os, uuid, secrets, re
+import os, uuid, secrets, re, contextvars
 from datetime import datetime, timedelta, timezone
 
 import models, schemas, auth, sysutil, billing, similarity
@@ -19,6 +20,13 @@ import mimetypes
 
 
 app = FastAPI(title="TaskBoard API")
+
+
+@app.middleware("http")
+async def _remember_method(request, call_next):
+    """Board access checks use the HTTP method to let anyone read (but not change) demo boards."""
+    _request_method.set(request.method)
+    return await call_next(request)
 
 app.add_middleware(
     CORSMiddleware,
@@ -53,12 +61,27 @@ def _is_sysadmin(user_id: int, db: Session) -> bool:
     return bool(u and u.is_admin and u.is_active)
 
 
-def _assert_board_member(board_id: int, user_id: int, db: Session):
+DEMO_READONLY = "This is a demo board: you can look around, but only its members can make changes."
+_request_method: contextvars.ContextVar = contextvars.ContextVar("request_method", default="GET")
+
+
+def _is_demo_board(board_id: int, db: Session) -> bool:
+    return bool(db.query(models.Board.is_demo).filter(models.Board.id == board_id).scalar())
+
+
+def _assert_board_member(board_id: int, user_id, db: Session):
+    if isinstance(user_id, models.User):
+        user_id = user_id.id
     member = db.query(models.BoardMember).filter(
         models.BoardMember.board_id == board_id,
         models.BoardMember.user_id == user_id,
     ).first()
     if not member and not _is_sysadmin(user_id, db):
+        if _is_demo_board(board_id, db):
+            # demo boards: anyone signed in may read; any change needs real membership
+            if _request_method.get() in ("GET", "HEAD", "OPTIONS"):
+                return
+            raise HTTPException(403, DEMO_READONLY)
         raise HTTPException(403, "Not a member of this board")
 
 
@@ -135,7 +158,7 @@ def _check_perm(board_id: int, user: models.User, field: str, db: Session):
     if user.is_admin:
         return
     if not member:
-        raise HTTPException(403, "Not a board member")
+        raise HTTPException(403, DEMO_READONLY if _is_demo_board(board_id, db) else "Not a board member")
     if member.role in ("owner", "admin"):
         return
     if member.custom_role_id:   # an owner-defined role replaces the generic member permissions
@@ -226,7 +249,7 @@ async def ws_board(board_id: int, websocket: WebSocket, token: str = Query(None)
         if not ws_user or not ws_user.is_active or (ws_user.token_version or 0) != ws_tv:
             await websocket.close(code=4001)
             return
-        if not member and not ws_user.is_admin:
+        if not member and not ws_user.is_admin and not _is_demo_board(board_id, db):
             await websocket.close(code=4003)
             return
     finally:
@@ -246,12 +269,22 @@ def register(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
     cfg = sysutil.get_settings(db)
     if not cfg["registration_open"]:
         raise HTTPException(403, "Registration is currently closed. Ask a system admin for access.")
-    if len(user_in.password) < int(cfg["min_password_length"]):
-        raise HTTPException(400, f"Password must be at least {cfg['min_password_length']} characters")
-    if db.query(models.User).filter(models.User.username == user_in.username).first():
-        raise HTTPException(400, "Username already taken")
-    if db.query(models.User).filter(models.User.email == user_in.email).first():
-        raise HTTPException(400, "Email already registered")
+    user_in.username = (user_in.username or "").strip()
+    user_in.email = (user_in.email or "").strip().lower()
+    user_in.full_name = " ".join((user_in.full_name or "").split())
+    if not user_in.full_name or len(user_in.full_name) > 100:
+        raise HTTPException(400, "Enter your full name (up to 100 characters).")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,30}", user_in.username):
+        raise HTTPException(400, "Username must be 3–30 characters: letters, numbers, dots, dashes or underscores.")
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]{2,}", user_in.email) or len(user_in.email) > 100:
+        raise HTTPException(400, "Enter a valid email address.")
+    if user_in.confirm_password is not None and user_in.confirm_password != user_in.password:
+        raise HTTPException(400, "The two passwords don’t match.")
+    auth.check_password(user_in.password, user_in.username, int(cfg["min_password_length"]))
+    if db.query(models.User).filter(func.lower(models.User.username) == user_in.username.lower()).first():
+        raise HTTPException(400, "That username is taken. Try another one.")
+    if db.query(models.User).filter(func.lower(models.User.email) == user_in.email).first():
+        raise HTTPException(400, "An account with that email already exists. Sign in instead.")
     colors = ["#7c3aed", "#2563eb", "#059669", "#d97706", "#dc2626", "#db2777"]
     color = colors[db.query(models.User).count() % len(colors)]
     user = models.User(
@@ -287,6 +320,75 @@ def login(creds: schemas.UserLogin, db: Session = Depends(get_db)):
     return {"access_token": auth.token_for(user), "token_type": "bearer", "user": user}
 
 
+class GoogleCredentialIn(BaseModel):
+    credential: str
+
+
+def _verify_google_token(token: str) -> dict:
+    """Check a Google ID token with Google and return its claims (no extra packages needed)."""
+    client_id = os.getenv("GOOGLE_CLIENT_ID")
+    if not client_id:
+        raise HTTPException(400, "Google sign-in isn’t set up on this server.")
+    from urllib import request as _rq, error as _er, parse as _pa
+    try:
+        with _rq.urlopen("https://oauth2.googleapis.com/tokeninfo?id_token=" + _pa.quote(token), timeout=10) as r:
+            claims = _json.loads(r.read().decode())
+    except _er.HTTPError:
+        raise HTTPException(401, "Google couldn’t confirm that sign-in. Please try again.")
+    except Exception:
+        raise HTTPException(503, "Couldn’t reach Google. Please try again in a moment.")
+    if claims.get("aud") != client_id or claims.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(401, "That Google sign-in wasn’t meant for this app.")
+    if int(claims.get("exp", 0)) < int(datetime.now(timezone.utc).timestamp()):
+        raise HTTPException(401, "That Google sign-in expired. Please try again.")
+    if str(claims.get("email_verified")).lower() != "true" or not claims.get("email"):
+        raise HTTPException(401, "Your Google email isn’t verified yet.")
+    return claims
+
+
+@app.post("/api/auth/google", response_model=schemas.Token)
+def google_sign_in(body: GoogleCredentialIn, db: Session = Depends(get_db)):
+    c = _verify_google_token(body.credential)
+    sub, email = str(c["sub"]), c["email"].strip().lower()
+    user = db.query(models.User).filter(models.User.google_sub == sub).first()
+    if not user:
+        user = db.query(models.User).filter(func.lower(models.User.email) == email).first()
+        if user:
+            user.google_sub = sub                     # same verified email: link the Google account
+            sysutil.syslog(db, user, "user.google_linked", "user", user.id, user.username)
+    if not user:
+        cfg = sysutil.get_settings(db)
+        if not cfg["registration_open"]:
+            raise HTTPException(403, "Registration is currently closed. Ask a system admin for access.")
+        base = re.sub(r"[^a-z0-9._-]", "", email.split("@")[0].lower())[:24] or "user"
+        if len(base) < 3:
+            base = (base + "user")[:24]
+        username, n = base, 1
+        while db.query(models.User).filter(func.lower(models.User.username) == username).first():
+            n += 1
+            username = f"{base}{n}"
+        colors = ["#7c3aed", "#2563eb", "#059669", "#d97706", "#dc2626", "#db2777"]
+        user = models.User(
+            username=username, email=email,
+            full_name=(c.get("name") or base)[:100],
+            hashed_password=auth.hash_password(secrets.token_urlsafe(32)),   # no usable password: signs in with Google
+            avatar_color=colors[db.query(models.User).count() % len(colors)],
+            google_sub=sub,
+        )
+        db.add(user)
+        db.flush()
+        sysutil.syslog(db, user, "user.registered", "user", user.id, user.username, "with Google")
+    if not user.is_active:
+        sysutil.syslog(db, user, "login.blocked", "user", user.id, user.username, "account suspended")
+        db.commit()
+        raise HTTPException(403, "This account has been suspended. Contact a system admin.")
+    user.last_login_at = datetime.now(timezone.utc)
+    sysutil.syslog(db, user, "login", "user", user.id, user.username, "Google")
+    db.commit()
+    db.refresh(user)
+    return {"access_token": auth.token_for(user), "token_type": "bearer", "user": user}
+
+
 @app.get("/api/auth/me", response_model=schemas.UserOut)
 def me(current_user: models.User = Depends(auth.get_current_user)):
     return current_user
@@ -298,15 +400,19 @@ def list_users(db: Session = Depends(get_db), _: models.User = Depends(auth.get_
 
 
 @app.get("/api/users/{user_id}/cards", response_model=List[schemas.CardOut])
-def get_user_cards(user_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
+def get_user_cards(user_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     if not db.query(models.User).filter(models.User.id == user_id).first():
         raise HTTPException(status_code=404, detail="User not found")
-    return (
-        db.query(models.Card)
-        .join(models.card_members, models.card_members.c.card_id == models.Card.id)
-        .filter(models.card_members.c.user_id == user_id, models.Card.is_archived.is_(False))
-        .all()
-    )
+    q = (db.query(models.Card)
+         .join(models.card_members, models.card_members.c.card_id == models.Card.id)
+         .join(models.List, models.List.id == models.Card.list_id)
+         .filter(models.card_members.c.user_id == user_id, models.Card.is_archived.is_(False)))
+    if not current_user.is_admin:
+        # only cards on boards the viewer can see: their own boards and demo boards
+        mine = db.query(models.BoardMember.board_id).filter(models.BoardMember.user_id == current_user.id)
+        demos = db.query(models.Board.id).filter(models.Board.is_demo.is_(True))
+        q = q.filter((models.List.board_id.in_(mine)) | (models.List.board_id.in_(demos)))
+    return q.all()
 
 
 # ── System admin ──────────────────────────────────────────────────────────────
@@ -347,12 +453,18 @@ def get_deadlines(db: Session = Depends(get_db), current_user: models.User = Dep
 # ── Boards ────────────────────────────────────────────────────────────────────
 @app.get("/api/boards", response_model=List[schemas.BoardSummary])
 def list_boards(archived: bool = False, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
-    return (
+    mine = (
         db.query(models.Board)
         .join(models.BoardMember, models.BoardMember.board_id == models.Board.id)
         .filter(models.BoardMember.user_id == current_user.id, models.Board.is_archived.is_(archived))
         .all()
     )
+    if archived:
+        return mine
+    have = {b.id for b in mine}
+    demos = (db.query(models.Board).filter(models.Board.is_demo.is_(True), models.Board.is_archived.is_(False))
+             .order_by(models.Board.id).all())
+    return mine + [b for b in demos if b.id not in have]
 
 
 @app.post("/api/boards", response_model=schemas.BoardOut)
@@ -725,6 +837,9 @@ async def add_card_label(card_id: int, label_id: int, db: Session = Depends(get_
     label = db.query(models.Label).filter(models.Label.id == label_id).first()
     if not card or not label:
         raise HTTPException(404)
+    if label.board_id != card.list.board_id:
+        raise HTTPException(400, "That label belongs to another board")
+    _check_perm(card.list.board_id, current_user, "can_edit_card", db)
     if label not in card.labels:
         card.labels.append(label)
         board_id = card.list.board_id
@@ -740,6 +855,7 @@ async def remove_card_label(card_id: int, label_id: int, db: Session = Depends(g
     label = db.query(models.Label).filter(models.Label.id == label_id).first()
     if not card or not label:
         raise HTTPException(404)
+    _check_perm(card.list.board_id, current_user, "can_edit_card", db)
     if label in card.labels:
         card.labels.remove(label)
         board_id = card.list.board_id
@@ -936,6 +1052,7 @@ async def update_list(list_id: int, list_in: schemas.ListUpdate, db: Session = D
     if not lst:
         raise HTTPException(404)
     board_id = lst.board_id
+    _check_perm(board_id, current_user, "can_add_list", db)
     old_title = lst.title
     for k, v in list_in.model_dump(exclude_none=True).items():
         setattr(lst, k, v)
@@ -1024,8 +1141,10 @@ async def create_card(list_id: int, card_in: schemas.CardCreate, db: Session = D
 
 
 @app.get("/api/cards/{card_id}", response_model=schemas.CardOut)
-def get_card(card_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
-    return _card_or_404(card_id, db)
+def get_card(card_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    card = _card_or_404(card_id, db)
+    _assert_board_member(card.list.board_id, current_user.id, db)
+    return card
 
 
 def _fmt_dt(d) -> str:
@@ -1339,7 +1458,8 @@ async def delete_checklist_item(item_id: int, db: Session = Depends(get_db), cur
 
 # ── Comments ──────────────────────────────────────────────────────────────────
 @app.get("/api/cards/{card_id}/comments", response_model=List[schemas.CommentOut])
-def list_comments(card_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
+def list_comments(card_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    _assert_board_member(_card_or_404(card_id, db).list.board_id, current_user.id, db)
     return db.query(models.Comment).filter(models.Comment.card_id == card_id).order_by(models.Comment.created_at).all()
 
 
@@ -1347,6 +1467,9 @@ def list_comments(card_id: int, db: Session = Depends(get_db), _: models.User = 
 async def create_comment(card_id: int, body: schemas.CommentCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = _card_or_404(card_id, db)
     board_id = card.list.board_id
+    _assert_board_member(board_id, current_user.id, db)
+    if not (body.content or "").strip():
+        raise HTTPException(400, "A comment can't be empty")
     comment = models.Comment(content=body.content, card_id=card_id, author_id=current_user.id)
     db.add(comment)
 
@@ -1407,7 +1530,8 @@ async def delete_comment(comment_id: int, db: Session = Depends(get_db), current
 
 # ── Attachments ───────────────────────────────────────────────────────────────
 @app.get("/api/cards/{card_id}/attachments", response_model=List[schemas.AttachmentOut])
-def list_attachments(card_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
+def list_attachments(card_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    _assert_board_member(_card_or_404(card_id, db).list.board_id, current_user.id, db)
     return db.query(models.Attachment).filter(models.Attachment.card_id == card_id).all()
 
 
@@ -1419,6 +1543,7 @@ async def upload_attachment(
     current_user: models.User = Depends(auth.get_current_user),
 ):
     card = _card_or_404(card_id, db)
+    _check_perm(card.list.board_id, current_user, "can_edit_card", db)
     ext = os.path.splitext(file.filename or "")[1]
     stored_name = f"{uuid.uuid4().hex}{ext}"
     contents = await file.read()
@@ -1446,10 +1571,11 @@ async def upload_attachment(
 
 
 @app.get("/api/attachments/{attachment_id}/download")
-def download_attachment(attachment_id: int, db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
+def download_attachment(attachment_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     attachment = db.query(models.Attachment).filter(models.Attachment.id == attachment_id).first()
     if not attachment:
         raise HTTPException(404)
+    _assert_board_member(attachment.card.list.board_id, current_user.id, db)
     data = storage.read(attachment.stored_name)
     if data is None:
         raise HTTPException(404, "File not found")
@@ -1577,7 +1703,7 @@ def _admin_board_row(b: models.Board, db: Session) -> dict:
         "collaborators": _collaborator_count(b, db),
         "collaborator_limit": _collaborator_limit(b),
         "lists": len(b.lists), "cards": sum(len(l.cards) for l in b.lists),
-        "created_at": b.created_at, "is_archived": b.is_archived,
+        "created_at": b.created_at, "is_archived": b.is_archived, "is_demo": bool(b.is_demo),
     }
 
 
@@ -1682,9 +1808,7 @@ def admin_update_user(user_id: int, body: schemas.AdminUserUpdate, db: Session =
 @app.post("/api/admin/users/{user_id}/reset-password", status_code=204)
 def admin_reset_password(user_id: int, body: schemas.AdminPasswordReset, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
     user = _user_or_404(user_id, db)
-    min_len = int(sysutil.get_settings(db)["min_password_length"])
-    if len(body.password) < min_len:
-        raise HTTPException(400, f"Password must be at least {min_len} characters")
+    auth.check_password(body.password, user.username, int(sysutil.get_settings(db)["min_password_length"]))
     user.hashed_password = auth.hash_password(body.password)
     user.token_version = (user.token_version or 0) + 1   # old sessions end
     sysutil.syslog(db, admin, "user.password_reset", "user", user.id, user.username)
@@ -1840,6 +1964,20 @@ async def admin_add_board_member(board_id: int, body: AdminMemberBody, db: Sessi
     db.refresh(member)
     await manager.broadcast(board_id, {"type": "member_added", "user_id": user.id})
     return member
+
+
+class DemoBody(BaseModel):
+    is_demo: bool
+
+
+@app.put("/api/admin/boards/{board_id}/demo")
+def admin_set_demo(board_id: int, body: DemoBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    """Show a board to every account (view-only for people who aren't members), or stop showing it."""
+    board = _get_board_or_404(board_id, db)
+    board.is_demo = body.is_demo
+    sysutil.syslog(db, admin, "board.demo_on" if body.is_demo else "board.demo_off", "board", board.id, board.title)
+    db.commit()
+    return {"id": board.id, "is_demo": board.is_demo}
 
 
 @app.put("/api/admin/boards/{board_id}/members/{user_id}", response_model=schemas.BoardMemberOut)
@@ -2117,7 +2255,10 @@ class SettingsBody(BaseModel):
 @app.get("/api/public/settings")
 def public_settings(db: Session = Depends(get_db)):
     cfg = sysutil.get_settings(db)
-    return {k: cfg[k] for k in ("registration_open", "announcement", "announcement_level", "min_password_length")}
+    out = {k: cfg[k] for k in ("registration_open", "announcement", "announcement_level", "min_password_length")}
+    out["min_password_length"] = max(auth.PASSWORD_MIN, int(out["min_password_length"] or 0))
+    out["google_client_id"] = os.getenv("GOOGLE_CLIENT_ID") or None
+    return out
 
 
 @app.get("/api/admin/settings")
@@ -2902,6 +3043,124 @@ def _flag_out(f: models.DuplicateFlag, db: Session) -> dict:
             str(b.id): {"title": similarity.matched_words(b.title, shared), "description": similarity.matched_words(b.description or "", shared)},
         }
     return out
+
+
+# ── Feedback (bug reports & suggestions) ──────────────────────────────────────
+FEEDBACK_KINDS = ("bug", "suggestion", "other")
+FEEDBACK_STATUSES = ("new", "reviewing", "planned", "resolved", "closed")
+
+
+class FeedbackIn(BaseModel):
+    kind: str = "bug"
+    title: str
+    description: str
+    page_url: Optional[str] = None
+
+
+class FeedbackUpdate(BaseModel):
+    status: Optional[str] = None
+    admin_note: Optional[str] = None
+
+
+def _feedback_out(f: models.Feedback, admin: bool = False) -> dict:
+    out = {"id": f.id, "kind": f.kind, "title": f.title, "description": f.description, "status": f.status,
+           "admin_note": f.admin_note, "created_at": f.created_at, "updated_at": f.updated_at}
+    if admin:
+        u = f.user
+        out["page_url"] = f.page_url
+        out["user"] = {"id": u.id, "full_name": u.full_name, "username": u.username, "email": u.email,
+                       "avatar_color": u.avatar_color} if u else None
+    return out
+
+
+@app.post("/api/feedback/images")
+async def upload_feedback_image(file: UploadFile = File(...), current_user: models.User = Depends(auth.get_current_user)):
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    ctype = (file.content_type or "").lower()
+    if ext not in {".png", ".jpg", ".jpeg", ".gif", ".webp"} and not ctype.startswith("image/"):
+        raise HTTPException(400, "Only images can be added (PNG, JPG, GIF or WebP).")
+    if ext not in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}.get(ctype, ".png")
+    data = await file.read()
+    limit = 4 if os.getenv("VERCEL") else 8
+    if len(data) > limit * 1024 * 1024:
+        raise HTTPException(413, f"That image is too large (limit {limit} MB).")
+    name = f"fb_{current_user.id}_{uuid.uuid4().hex}{ext}"
+    storage.save(name, data, ctype or "image/png")
+    return {"url": f"/uploads/{name}"}
+
+
+@app.post("/api/feedback")
+def create_feedback(body: FeedbackIn, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    title = " ".join((body.title or "").split())
+    desc = (body.description or "").strip()
+    text_only = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", desc)
+    text_only = re.sub(r"[\s*\-#>`_]+", " ", text_only).strip()
+    if body.kind not in FEEDBACK_KINDS:
+        raise HTTPException(400, "Pick bug, suggestion or other.")
+    if len(title) < 4:
+        raise HTTPException(400, "Give it a short title (at least 4 characters).")
+    if len(title) > 150:
+        raise HTTPException(400, "The title can be at most 150 characters.")
+    if len(text_only) < 10:
+        raise HTTPException(400, "Describe it in a few words (at least 10 characters).")
+    if len(desc) > 20000:
+        raise HTTPException(400, "The description is too long (20,000 characters max).")
+    fb = models.Feedback(user_id=current_user.id, kind=body.kind, title=title, description=desc,
+                         page_url=(body.page_url or "")[:300] or None)
+    db.add(fb)
+    db.flush()
+    sysutil.syslog(db, current_user, "feedback.created", "feedback", fb.id, title[:80], body.kind)
+    db.commit()
+    db.refresh(fb)
+    return _feedback_out(fb)
+
+
+@app.get("/api/feedback/mine")
+def my_feedback(db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    rows = (db.query(models.Feedback).filter(models.Feedback.user_id == current_user.id)
+            .order_by(models.Feedback.created_at.desc()).all())
+    return [_feedback_out(f) for f in rows]
+
+
+@app.get("/api/admin/feedback")
+def admin_feedback(status: Optional[str] = None, kind: Optional[str] = None, q: Optional[str] = None,
+                   db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    query = db.query(models.Feedback)
+    if status and status != "all":
+        query = query.filter(models.Feedback.status == status)
+    if kind and kind != "all":
+        query = query.filter(models.Feedback.kind == kind)
+    if q:
+        like = f"%{q.strip()}%"
+        query = query.filter((models.Feedback.title.ilike(like)) | (models.Feedback.description.ilike(like)))
+    rows = query.order_by(models.Feedback.created_at.desc()).limit(500).all()
+    counts = dict(db.query(models.Feedback.status, func.count(models.Feedback.id)).group_by(models.Feedback.status).all())
+    kinds = dict(db.query(models.Feedback.kind, func.count(models.Feedback.id)).group_by(models.Feedback.kind).all())
+    return {"items": [_feedback_out(f, admin=True) for f in rows],
+            "counts": {s: counts.get(s, 0) for s in FEEDBACK_STATUSES}, "kinds": {k: kinds.get(k, 0) for k in FEEDBACK_KINDS}}
+
+
+@app.patch("/api/admin/feedback/{feedback_id}")
+def admin_update_feedback(feedback_id: int, body: FeedbackUpdate, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    fb = db.query(models.Feedback).filter(models.Feedback.id == feedback_id).first()
+    if not fb:
+        raise HTTPException(404, "Feedback not found")
+    changes = body.model_dump(exclude_unset=True)
+    if "status" in changes:
+        if changes["status"] not in FEEDBACK_STATUSES:
+            raise HTTPException(400, "Unknown status")
+        if changes["status"] != fb.status and fb.user_id:
+            label = {"reviewing": "is being reviewed", "planned": "is planned", "resolved": "was resolved",
+                     "closed": "was closed", "new": "was reopened"}[changes["status"]]
+            _notify(db, [fb.user_id], admin, "feedback_update", f'Your feedback "{fb.title[:60]}" {label}', None, None)
+        fb.status = changes["status"]
+    if "admin_note" in changes:
+        fb.admin_note = (changes["admin_note"] or "").strip()[:2000] or None
+    sysutil.syslog(db, admin, "feedback.updated", "feedback", fb.id, fb.title[:80], fb.status)
+    db.commit()
+    db.refresh(fb)
+    return _feedback_out(fb, admin=True)
 
 
 # ── Change stamp (used instead of the live connection when deployed on Vercel) ─

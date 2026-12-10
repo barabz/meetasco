@@ -22,6 +22,8 @@ interface Props {
   priorities: Priority[];
   onPrioritiesChanged: (p: Priority[]) => void;
   userPerms?: UserPerms;
+  /** false on demo boards for people who aren't members */
+  canComment?: boolean;
   onClose: () => void;
   onUpdated: (card: Card) => void;
   onDeleted: (cardId: number) => void;
@@ -66,7 +68,7 @@ function parseDeadline(dl: string | null) {
   return { date: d, time: t };
 }
 
-export default function CardModal({ card, lists, users, boardLabels, priorities, onPrioritiesChanged, userPerms, onClose, onUpdated, onDeleted, onLabelsChanged, onArchived }: Props) {
+export default function CardModal({ card, lists, users, boardLabels, priorities, onPrioritiesChanged, userPerms, canComment = true, onClose, onUpdated, onDeleted, onLabelsChanged, onArchived }: Props) {
   const { user: me } = useAuth();
 
   // Resolved permissions (default full access when not provided)
@@ -817,6 +819,9 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
               <div ref={commentsEndRef} />
             </div>
 
+            {!canComment ? (
+              <p className="comment-readonly" style={rightTab === 'activity' ? { display: 'none' } : undefined}>Only members of this demo board can comment.</p>
+            ) : (
             <div className="comment-compose" style={rightTab === 'activity' ? { display: 'none' } : undefined}>
               <div className="comment-avatar" style={{ backgroundColor: me?.avatar_color ?? '#7c3aed' }}>
                 {me?.full_name[0].toUpperCase() ?? '?'}
@@ -837,6 +842,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
                 </button>
               </div>
             </div>
+            )}
           </div>
         </div>
 

@@ -97,7 +97,7 @@ export default function BoardsPage() {
             >
               <div className="board-card-accent" style={{ background: board.color }} />
               <div className="board-card-body">
-                <h3 className="board-card-title">{board.title}</h3>
+                <h3 className="board-card-title">{board.title}{board.is_demo && <span className="demo-badge">Demo</span>}</h3>
                 {board.description && (
                   <p className="board-card-desc">{board.description}</p>
                 )}

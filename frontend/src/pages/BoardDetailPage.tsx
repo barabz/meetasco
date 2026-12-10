@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock } from 'lucide-react';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye } from 'lucide-react';
 import type { Board, Card, List, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import ListSettingsModal from '../components/ListSettingsModal';
 import api from '../api/client';
@@ -52,6 +52,11 @@ const FULL_PERMS: UserPerms = {
   can_manage_labels: true,
   can_manage_members: true,
   can_invite: true,
+};
+
+const NO_PERMS: UserPerms = {
+  can_add_list: false, can_delete_list: false, can_add_card: false, can_delete_card: false, can_edit_card: false,
+  can_assign_members: false, can_manage_labels: false, can_manage_members: false, can_invite: false,
 };
 
 const AVATAR_COLORS = ['#D97757', '#5A90A8', '#7B8C60', '#B85040', '#C46644', '#8B7355'];
@@ -114,7 +119,12 @@ export default function BoardDetailPage() {
 
   const isOwner = board ? board.owner_id === currentUser?.id : false;
 
+  // demo boards are open to everyone, but only real members can change them
+  const isDemoViewer = !!board?.is_demo && !currentUser?.is_admin && !loading
+    && !boardMembers.some((m) => m.user.id === currentUser?.id);
+
   const userPerms: UserPerms = (() => {
+    if (isDemoViewer) return NO_PERMS;
     if (!currentUser || currentUser.is_admin) return FULL_PERMS;
     if (myRole === 'owner' || myRole === 'admin') return FULL_PERMS;
     const meMember = boardMembers.find((m) => m.user.id === currentUser.id);
@@ -593,6 +603,7 @@ export default function BoardDetailPage() {
             </div>
 
             <div className="board-tool-group" role="toolbar" aria-label="Board tools">
+            {!isDemoViewer && (<>
             {/* Invite panel */}
             <div className="board-header-action" ref={inviteRef}>
               <button
@@ -692,6 +703,7 @@ export default function BoardDetailPage() {
                 </div>
               )}
             </div>
+            </>)}
 
             {/* Board tools: priorities / activity / archive */}
             <div className="board-header-action board-tools" ref={toolsRef}>
@@ -868,6 +880,14 @@ export default function BoardDetailPage() {
           </div>
         </div>
 
+        {isDemoViewer && (
+          <div className="demo-banner" role="note">
+            <span className="demo-banner-ic"><Eye size={15} /></span>
+            <span><b>This is a demo board.</b> Look around to see what meetasco can do: open cards, try the tools and filters. Only its members can make changes.</span>
+            <button className="btn-primary btn-sm" onClick={() => navigate('/', { state: { createBoard: true } })}>Create your own board</button>
+          </div>
+        )}
+
         {dups.length > 0 && (
           <div className="dup-banner" role="status">
             <span className="dup-banner-ic"><GitMerge size={15} /></span>
@@ -904,6 +924,7 @@ export default function BoardDetailPage() {
 
       {selectedCard && (
         <CardModal
+          canComment={!isDemoViewer}
           card={selectedCard}
           lists={board.lists}
           users={boardMembers.map((m) => m.user)}

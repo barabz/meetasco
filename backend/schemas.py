@@ -10,6 +10,7 @@ class UserCreate(BaseModel):
     email: str
     full_name: str
     password: str
+    confirm_password: Optional[str] = None
 
 
 class UserLogin(BaseModel):
@@ -128,6 +129,7 @@ class AdminBoardOut(BaseModel):
     cards: int
     created_at: datetime
     is_archived: bool = False
+    is_demo: bool = False
 
 
 class AdminStats(BaseModel):
@@ -385,6 +387,7 @@ class BoardOut(BaseModel):
     owner_id: int
     owner: UserOut
     is_archived: bool = False
+    is_demo: bool = False
     lists: List[ListOut] = []
     labels: List[LabelOut] = []
     priorities: List[PriorityOut] = []
@@ -400,6 +403,7 @@ class BoardSummary(BaseModel):
     cover_image_url: Optional[str] = None
     owner_id: int
     is_archived: bool = False
+    is_demo: bool = False
     created_at: datetime
     model_config = {"from_attributes": True}
 

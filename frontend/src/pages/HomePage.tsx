@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Plus, X, Clock, Star, Archive, RotateCcw } from 'lucide-react';
 import api from '../api/client';
 import type { BoardSummary } from '../types';
@@ -29,7 +29,7 @@ function BoardCard({ board, onNavigate, index = 0 }: { board: BoardSummary; onNa
       role="link" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') onNavigate(board.id); }}>
       <div className="board-card-accent" style={{ background: board.color }} />
       <div className="board-card-body">
-        <h3 className="board-card-title">{board.title}</h3>
+        <h3 className="board-card-title">{board.title}{board.is_demo && <span className="demo-badge">Demo</span>}</h3>
         {board.description && <p className="board-card-desc">{board.description}</p>}
         <span className="board-card-date">{new Date(board.created_at).toLocaleDateString()}</span>
       </div>
@@ -57,7 +57,8 @@ export default function HomePage() {
   const navigate = useNavigate();
   const [boards, setBoards] = useState<BoardSummary[]>([]);
   const [loading, setLoading] = useState(true);
-  const [showCreate, setShowCreate] = useState(false);
+  const location = useLocation();
+  const [showCreate, setShowCreate] = useState(() => !!(location.state as { createBoard?: boolean } | null)?.createBoard);
   const [form, setForm] = useState({ title: '', description: '', color: '#D97757' });
   const [creating, setCreating] = useState(false);
   const [recentIds, setRecentIds] = useState<number[]>([]);

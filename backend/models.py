@@ -32,6 +32,7 @@ class User(Base):
     token_version     = Column(Integer, nullable=False, default=0)       # bump to sign the user out everywhere
     last_login_at     = Column(DateTime(timezone=True), nullable=True)
     pro_until         = Column(DateTime(timezone=True), nullable=True)       # paid plan: unlimited collaborators until this time
+    google_sub        = Column(String(64), nullable=True, unique=True, index=True)   # linked Google account (Google's user id)
     created_at      = Column(DateTime(timezone=True), default=datetime.utcnow)
     boards          = relationship("Board", back_populates="owner")
     board_memberships = relationship("BoardMember", back_populates="user", cascade="all, delete-orphan")
@@ -47,6 +48,7 @@ class Board(Base):
     owner_id        = Column(BigInteger, ForeignKey("users.id"), nullable=False)
     is_archived     = Column(Boolean, nullable=False, default=False)
     archived_at     = Column(DateTime(timezone=True), nullable=True)
+    is_demo         = Column(Boolean, nullable=False, default=False)   # shown to every account, view-only for non-members
     created_at  = Column(DateTime(timezone=True), default=datetime.utcnow)
     owner       = relationship("User", back_populates="boards")
     lists       = relationship("List",  back_populates="board", order_by="List.position",  cascade="all, delete-orphan")
@@ -357,3 +359,19 @@ class DuplicateFlag(Base):
     resolved_by = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
     resolved_at = Column(DateTime(timezone=True), nullable=True)
     created_at  = Column(DateTime(timezone=True), default=datetime.utcnow)
+
+
+class Feedback(Base):
+    """Bug reports and suggestions sent from the Feedback page; reviewed by system admins."""
+    __tablename__ = "feedback"
+    id          = Column(BigInteger, primary_key=True, index=True)
+    user_id     = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True, index=True)
+    kind        = Column(String(20), nullable=False, default="bug")        # bug | suggestion | other
+    title       = Column(String(150), nullable=False)
+    description = Column(Text, nullable=False)                             # markdown: text, bullets, ![](/uploads/…) images
+    status      = Column(String(20), nullable=False, default="new")        # new | reviewing | planned | resolved | closed
+    admin_note  = Column(Text, nullable=True)
+    page_url    = Column(String(300), nullable=True)
+    created_at  = Column(DateTime(timezone=True), default=datetime.utcnow)
+    updated_at  = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
+    user        = relationship("User")

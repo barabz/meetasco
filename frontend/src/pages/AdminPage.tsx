@@ -18,6 +18,7 @@ import AuditTab from './admin/AuditTab';
 import AnalyticsTab from './admin/AnalyticsTab';
 import StorageTab from './admin/StorageTab';
 import SettingsTab from './admin/SettingsTab';
+import FeedbackTab from './admin/FeedbackTab';
 import OverviewTab from './admin/OverviewTab';
 
 type Tab = AdminTab;
@@ -139,6 +140,7 @@ export default function AdminPage() {
             {tab === 'analytics' && <AnalyticsTab canEdit={canEdit} notify={notify} />}
             {tab === 'storage' && <StorageTab canEdit={canEdit} notify={notify} />}
             {tab === 'settings' && <SettingsTab canEdit={canEdit} notify={notify} />}
+            {tab === 'feedback' && <FeedbackTab canEdit={canEdit} notify={notify} />}
           </>
         )}
 

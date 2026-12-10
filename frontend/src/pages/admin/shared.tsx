@@ -21,6 +21,7 @@ export interface AdminBoard {
   cards: number;
   created_at: string;
   is_archived: boolean;
+  is_demo?: boolean;
 }
 
 export interface AdminStats {
