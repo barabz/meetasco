@@ -1,6 +1,6 @@
 import { useState } from 'react';
 import { useEffect, useRef } from 'react';
-import { Plus, Pencil, Trash2, X, Archive, MoreHorizontal } from 'lucide-react';
+import { Plus, Pencil, Trash2, X, Archive, MoreHorizontal, SlidersHorizontal, Lock, CircleCheck } from 'lucide-react';
 import type { List, Card } from '../types';
 import KanbanCard from './KanbanCard';
 import api from '../api/client';
@@ -33,12 +33,15 @@ interface Props {
   isDragOver: boolean;
   canAddCard?: boolean;
   canDeleteList?: boolean;
+  canManageList?: boolean;
+  onManage?: (list: List) => void;
+  onRuleError?: (message: string) => void;
 }
 
 export default function KanbanColumn({
   list, drag, dragDisabled, cardFilter, cardSort, idPrefix, onCardClick, onCardAdded, onListUpdated, onListDeleted,
   onCardPointerDown, onColDragStart, onColDragOver, onColDrop,
-  isDragOver, canAddCard = true, canDeleteList = true,
+  isDragOver, canAddCard = true, canDeleteList = true, canManageList = false, onManage, onRuleError,
 }: Props) {
   const [addingCard, setAddingCard] = useState(false);
   const [newCardTitle, setNewCardTitle] = useState('');
@@ -97,7 +100,8 @@ export default function KanbanColumn({
       setNewCardTitle('');
       setAddingCard(false);
     } catch (err) {
-      console.error(err);
+      const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      if (detail) onRuleError?.(detail); else console.error(err);
     }
   };
 
@@ -147,7 +151,7 @@ export default function KanbanColumn({
         }}
       >
         <div className="column-header-left">
-          <span className="col-dot" aria-hidden="true" />
+          <span className="col-dot" aria-hidden="true" style={list.color ? { background: list.color } : undefined} />
           {editingTitle ? (
             <input
               className="column-title-input"
@@ -160,7 +164,12 @@ export default function KanbanColumn({
           ) : (
             <span className="column-title" onDoubleClick={() => setEditingTitle(true)}>{list.title}</span>
           )}
-          <span className="column-count">{filtering ? `${visibleCards.length}/${sortedCards.length}` : sortedCards.length}</span>
+          <span className={`column-count${list.wip_limit && sortedCards.length >= list.wip_limit ? ' column-count--full' : ''}`}
+            title={list.wip_limit ? `Card limit: ${list.wip_limit}` : undefined}>
+            {filtering ? `${visibleCards.length}/${sortedCards.length}` : list.wip_limit ? `${sortedCards.length}/${list.wip_limit}` : sortedCards.length}
+          </span>
+          {list.auto_complete && <span className="col-rule" title="Cards are marked done when they arrive here"><CircleCheck size={13} /></span>}
+          {(list.allowed_roles?.length ?? 0) > 0 && <span className="col-rule" title="Only some roles can move cards in or out"><Lock size={12} /></span>}
         </div>
         <div className="column-actions">
           {canAddCard && (
@@ -170,6 +179,9 @@ export default function KanbanColumn({
             <button className="col-btn" onClick={() => setMenuOpen((v) => !v)} aria-label="List actions" aria-expanded={menuOpen}><MoreHorizontal size={15} /></button>
             {menuOpen && (
               <div className="col-menu" role="menu">
+                {canManageList && onManage && (
+                  <button role="menuitem" onClick={() => { setMenuOpen(false); onManage(list); }}><SlidersHorizontal size={13} /> Manage list</button>
+                )}
                 <button role="menuitem" onClick={() => { setMenuOpen(false); setEditingTitle(true); }}><Pencil size={13} /> Rename</button>
                 {canDeleteList && (
                   <>
@@ -182,6 +194,8 @@ export default function KanbanColumn({
           </div>
         </div>
       </div>
+
+      {list.description && <p className="column-desc">{list.description}</p>}
 
       <div className="column-cards" ref={flipRef}>
         {renderCards()}

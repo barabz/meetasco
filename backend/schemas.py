@@ -1,6 +1,7 @@
 from datetime import datetime
 from typing import Optional, List
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
+import json as _json
 
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
@@ -308,6 +309,17 @@ class ListUpdate(BaseModel):
     position: Optional[int] = None
 
 
+def _json_list(v):
+    if v is None or v == "":
+        return []
+    if isinstance(v, str):
+        try:
+            v = _json.loads(v)
+        except ValueError:
+            return []
+    return list(v) if isinstance(v, (list, tuple)) else []
+
+
 class ListOut(BaseModel):
     id: int
     title: str
@@ -316,7 +328,39 @@ class ListOut(BaseModel):
     is_archived: bool = False
     cards: List[CardOut] = []
     created_at: datetime
+    color: Optional[str] = None
+    description: Optional[str] = None
+    auto_complete: bool = False
+    reopen_on_leave: bool = False
+    wip_limit: Optional[int] = None
+    allowed_roles: List[str] = []
+    restrict_leave: bool = False
+    auto_assign_ids: List[int] = []
+    notify_ids: List[int] = []
     model_config = {"from_attributes": True}
+
+    @field_validator("allowed_roles", "auto_assign_ids", "notify_ids", mode="before")
+    @classmethod
+    def _parse(cls, v):
+        return _json_list(v)
+
+    @field_validator("auto_complete", "reopen_on_leave", "restrict_leave", mode="before")
+    @classmethod
+    def _bool(cls, v):
+        return bool(v)
+
+
+class ListSettings(BaseModel):
+    title: Optional[str] = None
+    color: Optional[str] = None
+    description: Optional[str] = None
+    auto_complete: Optional[bool] = None
+    reopen_on_leave: Optional[bool] = None
+    wip_limit: Optional[int] = None
+    allowed_roles: Optional[List[str]] = None
+    restrict_leave: Optional[bool] = None
+    auto_assign_ids: Optional[List[int]] = None
+    notify_ids: Optional[List[int]] = None
 
 
 # ── Board ─────────────────────────────────────────────────────────────────────

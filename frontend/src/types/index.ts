@@ -111,6 +111,16 @@ export interface List {
   is_archived?: boolean;
   cards: Card[];
   created_at: string;
+  /* rules set in "Manage list" */
+  color?: string | null;
+  description?: string | null;
+  auto_complete?: boolean;
+  reopen_on_leave?: boolean;
+  wip_limit?: number | null;
+  allowed_roles?: string[];
+  restrict_leave?: boolean;
+  auto_assign_ids?: number[];
+  notify_ids?: number[];
 }
 
 export interface Board {
