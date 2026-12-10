@@ -48,6 +48,7 @@ class Board(Base):
     owner_id        = Column(BigInteger, ForeignKey("users.id"), nullable=False)
     is_archived     = Column(Boolean, nullable=False, default=False)
     archived_at     = Column(DateTime(timezone=True), nullable=True)
+    is_demo         = Column(Boolean, nullable=False, default=False)   # shown to every account, view-only for non-members
     created_at  = Column(DateTime(timezone=True), default=datetime.utcnow)
     owner       = relationship("User", back_populates="boards")
     lists       = relationship("List",  back_populates="board", order_by="List.position",  cascade="all, delete-orphan")

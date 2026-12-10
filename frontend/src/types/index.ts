@@ -135,6 +135,7 @@ export interface Board {
   labels: Label[];
   priorities: Priority[];
   is_archived?: boolean;
+  is_demo?: boolean;
   created_at: string;
 }
 
@@ -157,6 +158,8 @@ export interface BoardSummary {
   cover_image_url: string | null;
   owner_id: number;
   is_archived?: boolean;
+  /** shown to every account; view-only for people who aren't members */
+  is_demo?: boolean;
   created_at: string;
 }
 

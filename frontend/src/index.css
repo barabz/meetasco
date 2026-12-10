@@ -6259,3 +6259,19 @@ button.card-dup b { font-weight: 800; margin-left: 2px; }
 .afb-note textarea { resize: vertical; font: inherit; font-size: 14px; }
 .afb-actions > .btn-primary { align-self: flex-end; display: inline-flex; align-items: center; gap: 6px; }
 @media (max-width: 1000px) { .afb-panes { grid-template-columns: 1fr; } .afb-stats { grid-template-columns: repeat(3, 1fr); } .afb-detail { position: static; } }
+
+/* ═══ Demo boards ═══ */
+.demo-badge { display: inline-flex; align-items: center; margin-left: 8px; vertical-align: middle; font-size: 10.5px; font-weight: 750; letter-spacing: .03em; text-transform: uppercase;
+  padding: 2px 7px; border-radius: 999px; color: var(--brand-2); background: var(--brand-soft); border: 1px solid color-mix(in srgb, var(--brand) 35%, transparent); }
+.demo-badge--sm { margin-left: auto; font-size: 9.5px; padding: 1px 6px; flex-shrink: 0; }
+[data-theme="dark"] .demo-badge { color: #ffad6b; }
+.demo-banner { display: flex; align-items: center; gap: 12px; margin: 10px 22px 0; padding: 10px 12px 10px 14px; border-radius: 14px; font-size: 13.5px; color: var(--text-2);
+  background: color-mix(in srgb, var(--surface) 90%, transparent); border: 1px solid color-mix(in srgb, #3b82f6 35%, var(--border)); box-shadow: var(--shadow-sm); backdrop-filter: blur(8px); }
+.demo-banner > span:nth-child(2) { flex: 1; }
+.demo-banner b { color: var(--text); }
+.demo-banner-ic { width: 30px; height: 30px; border-radius: 9px; display: grid; place-items: center; flex-shrink: 0; color: #2f6fd8; background: color-mix(in srgb, #3b82f6 14%, transparent); }
+[data-theme="dark"] .demo-banner-ic { color: #8db7ff; }
+@media (max-width: 720px) { .demo-banner { flex-wrap: wrap; } }
+.adm-demo-row { margin-bottom: 10px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); }
+.adm-tag--demo { color: var(--brand-2); background: var(--brand-soft); }
+.comment-readonly { margin: 0; padding: 12px 14px; font-size: 13px; color: var(--text-3); border-top: 1px solid var(--border); text-align: center; }

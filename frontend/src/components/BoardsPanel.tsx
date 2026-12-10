@@ -90,6 +90,7 @@ export default function BoardsPanel({ onHide }: { onHide: () => void }) {
                       <NavLink to={`/boards/${b.id}`} className={({ isActive }) => `bp-item${isActive ? ' active' : ''}`} title={b.title}>
                         <span className="bp-dot" style={{ background: b.color }} />
                         <span className="bp-name">{b.title}</span>
+                        {b.is_demo && <span className="demo-badge demo-badge--sm">Demo</span>}
                       </NavLink>
                     </li>
                   ))}

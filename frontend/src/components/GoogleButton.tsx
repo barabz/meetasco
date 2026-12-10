@@ -60,7 +60,7 @@ export default function GoogleButton({ clientId, mode, onSuccess, onError }: {
       ref.current.innerHTML = '';
       window.google.accounts.id.renderButton(ref.current, {
         type: 'standard', theme: 'outline', size: 'large', shape: 'pill', logo_alignment: 'center',
-        text: mode === 'register' ? 'signup_with' : 'signin_with', width: ref.current.offsetWidth || 320,
+        text: mode === 'register' ? 'signup_with' : 'signin_with', width: ref.current.offsetWidth || 320, locale: 'en',
       });
     }).catch(() => alive && cb.current.onError('Google sign-in is unavailable right now.'));
     return () => { alive = false; };

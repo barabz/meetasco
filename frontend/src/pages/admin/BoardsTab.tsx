@@ -7,7 +7,7 @@ import api from '../../api/client';
 import { BoardsInsights } from './InsightSections';
 import type { User } from '../../types';
 import {
-  type AdminBoard, type AdminUser, type TabProps, QuotaBar, errMsg, initials, downloadExport,
+  type AdminBoard, type AdminUser, type TabProps, QuotaBar, errMsg, initials, downloadExport, Toggle,
 } from './shared';
 
 interface Props extends TabProps {
@@ -45,6 +45,12 @@ function MembersPanel({ board, users, canEdit, notify, reload }: {
 
   return (
     <div className="adm-members">
+      <div className="adm-switch-row adm-demo-row">
+        <span>Demo for everyone <small>Every account sees this board in their list. People who aren’t members can look but not change anything.</small></span>
+        <Toggle label={`Show ${board.title} to everyone as a demo`} on={!!board.is_demo} disabled={!canEdit || board.is_archived}
+          onChange={() => run(() => api.put(`/api/admin/boards/${board.id}/demo`, { is_demo: !board.is_demo }),
+            board.is_demo ? `"${board.title}" is no longer a demo board` : `"${board.title}" is now shown to everyone as a demo`)} />
+      </div>
       <div className="admin-member-chips">
         {members.map((m) => (
           <span key={m.user.id} className="admin-member-chip">
@@ -153,6 +159,7 @@ export default function BoardsTab({ boards, users, search, canEdit, notify, relo
                       <span className="admin-dot" style={{ background: b.color }} />
                       <strong>{b.title}</strong>
                       {b.is_archived && <em className="adm-tag">archived</em>}
+                      {b.is_demo && <em className="adm-tag adm-tag--demo">demo</em>}
                     </button>
                   </td>
                   <td>
