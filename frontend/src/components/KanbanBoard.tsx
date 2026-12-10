@@ -15,12 +15,17 @@ interface Props {
   filtersActive?: boolean;
   /** the page header owns "Add new list" */
   hideAddList?: boolean;
+  /** owner / board admin: show "Manage list" in each list's menu */
+  canManageLists?: boolean;
+  onManageList?: (list: List) => void;
+  /** a list rule refused a move or a new card */
+  onRuleError?: (message: string) => void;
 }
 
 const EDGE = 70;        // px from a scroll edge where auto-scroll starts
 const MAX_SPEED = 18;   // px per frame
 
-export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, cardSort, filtersActive, hideAddList }: Props) {
+export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, cardSort, filtersActive, hideAddList, canManageLists = false, onManageList, onRuleError }: Props) {
   const canAddList = userPerms?.can_add_list ?? true;
   const canEditCard = userPerms?.can_edit_card ?? true;
   const [addingList, setAddingList] = useState(false);
@@ -80,7 +85,11 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
           api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: newFrom.map((c) => c.id) }),
           api.patch(`/api/lists/${d.overListId}/cards/reorder`, { card_ids: newTo.map((c) => c.id) }),
         ]);
-      } catch (err) { console.error('card move persist failed', err); }
+      } catch (err) {
+        const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+        onBoardChange(b);                       // put the card back where it was
+        if (detail) onRuleError?.(detail); else console.error('card move persist failed', err);
+      }
     }
   };
 
@@ -364,6 +373,9 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
           isDragOver={dropOverListId === list.id}
           canAddCard={userPerms?.can_add_card ?? true}
           canDeleteList={userPerms?.can_delete_list ?? true}
+          canManageList={canManageLists}
+          onManage={onManageList}
+          onRuleError={onRuleError}
         />
       ))}
 

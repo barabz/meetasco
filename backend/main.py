@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+import json as _json
 from typing import List, Optional
 from jose import JWTError, jwt
 import os, uuid, secrets, re
@@ -798,6 +799,119 @@ def _list_out(lst: models.List) -> schemas.ListOut:
     return out
 
 
+# ── List rules ("Manage list") ────────────────────────────────────────────────
+def _can_use_list(lst: models.List, user: models.User, db: Session) -> bool:
+    """May this person move cards into or out of a list that is limited to certain roles?"""
+    allowed = set(schemas._json_list(lst.allowed_roles))
+    if not allowed or user.is_admin or lst.board.owner_id == user.id:
+        return True
+    m = db.query(models.BoardMember).filter(models.BoardMember.board_id == lst.board_id, models.BoardMember.user_id == user.id).first()
+    if not m:
+        return False
+    if m.role == "owner":
+        return True
+    if m.role == "admin":
+        return "admin" in allowed
+    if m.custom_role_id:
+        return f"role:{m.custom_role_id}" in allowed
+    return "member" in allowed
+
+
+def _who_can(lst: models.List, db: Session) -> str:
+    names = ["the owner"]
+    roles = {f"role:{r.id}": r.name for r in db.query(models.BoardRole).filter(models.BoardRole.board_id == lst.board_id).all()}
+    for t in schemas._json_list(lst.allowed_roles):
+        names.append({"admin": "board admins", "member": "members"}.get(t) or roles.get(t, "a removed role"))
+    return ", ".join(names[:-1]) + " and " + names[-1] if len(names) > 1 else names[0]
+
+
+def _check_enter(lst: models.List, user: models.User, db: Session, card_id: Optional[int] = None, from_list: Optional[models.List] = None):
+    """Raise if this card may not leave `from_list` or enter `lst`."""
+    if from_list is not None and from_list.id != lst.id and not _can_use_list(from_list, user, db):
+        raise HTTPException(403, f"Only {_who_can(from_list, db)} can move cards out of “{from_list.title}”.")
+    if from_list is not None and from_list.id == lst.id:
+        return
+    if not _can_use_list(lst, user, db):
+        raise HTTPException(403, f"Only {_who_can(lst, db)} can move cards into “{lst.title}”.")
+    if lst.wip_limit:
+        q = db.query(models.Card).filter(models.Card.list_id == lst.id, models.Card.is_archived.is_(False))
+        if card_id:
+            q = q.filter(models.Card.id != card_id)
+        if q.count() >= lst.wip_limit:
+            raise HTTPException(400, f"“{lst.title}” is full: it allows {lst.wip_limit} card{'s' if lst.wip_limit != 1 else ''} at a time.")
+
+
+def _apply_enter(lst: models.List, card: models.Card, user: models.User, db: Session, from_list: Optional[models.List] = None) -> bool:
+    """Run the list's automatic actions for a card that just arrived. Returns True if the card changed."""
+    changed = False
+    if from_list is not None and from_list.reopen_on_leave and card.is_completed and not lst.auto_complete:
+        card.is_completed = False
+        _log(db, lst.board_id, user, "card.reopened", "card", card.id, card.title, f"automatically, left {from_list.title}", card_id=card.id)
+        changed = True
+    if lst.auto_complete and not card.is_completed:
+        card.is_completed = True
+        _log(db, lst.board_id, user, "card.completed", "card", card.id, card.title, f"automatically, moved to {lst.title}", card_id=card.id)
+        changed = True
+    member_ids = {m.user_id for m in lst.board.members} | {lst.board.owner_id}
+    have = {m.id for m in card.members}
+    for uid in schemas._json_list(lst.auto_assign_ids):
+        if uid in member_ids and uid not in have:
+            u = db.query(models.User).filter(models.User.id == uid).first()
+            if u:
+                card.members.append(u)
+                _log(db, lst.board_id, user, "card.member_added", "card", card.id, card.title, f"{u.full_name} (auto, {lst.title})", card_id=card.id)
+                _notify(db, [u.id], user, "assigned", f'You were added to "{card.title}" when it moved to {lst.title}', lst.board_id, card.id)
+                changed = True
+    watchers = [uid for uid in schemas._json_list(lst.notify_ids) if uid in member_ids]
+    if watchers:
+        _notify(db, watchers, user, "list_arrival", f'"{card.title}" arrived in {lst.title}', lst.board_id, card.id)
+    return changed
+
+
+@app.put("/api/lists/{list_id}/settings", response_model=schemas.ListOut)
+async def update_list_settings(list_id: int, body: schemas.ListSettings, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    lst = db.query(models.List).filter(models.List.id == list_id).first()
+    if not lst:
+        raise HTTPException(404)
+    board = lst.board
+    m = db.query(models.BoardMember).filter(models.BoardMember.board_id == board.id, models.BoardMember.user_id == current_user.id).first()
+    if not (current_user.is_admin or board.owner_id == current_user.id or (m and m.role in ("owner", "admin"))):
+        raise HTTPException(403, "Only the board owner and board admins can manage lists")
+    ch = body.model_dump(exclude_unset=True)
+    if "title" in ch:
+        ch["title"] = (ch["title"] or "").strip()[:100]
+        if not ch["title"]:
+            raise HTTPException(400, "The list needs a name")
+    if "description" in ch:
+        ch["description"] = (ch["description"] or "").strip()[:500] or None
+    if "wip_limit" in ch:
+        if ch["wip_limit"] in (None, 0):
+            ch["wip_limit"] = None
+        elif not (1 <= ch["wip_limit"] <= 500):
+            raise HTTPException(400, "The card limit must be between 1 and 500")
+    if "allowed_roles" in ch:
+        valid = {"admin", "member"} | {f"role:{r.id}" for r in db.query(models.BoardRole).filter(models.BoardRole.board_id == board.id).all()}
+        bad = [t for t in ch["allowed_roles"] if t not in valid]
+        if bad:
+            raise HTTPException(400, "Unknown role in the list permissions")
+        ch["allowed_roles"] = _json.dumps(sorted(set(ch["allowed_roles"]))) if ch["allowed_roles"] else None
+    member_ids = {x.user_id for x in board.members} | {board.owner_id}
+    for k in ("auto_assign_ids", "notify_ids"):
+        if k in ch:
+            ids = sorted({i for i in (ch[k] or []) if i in member_ids})
+            ch[k] = _json.dumps(ids) if ids else None
+    old_title = lst.title
+    for k, v in ch.items():
+        setattr(lst, k, v)
+    _log(db, board.id, current_user, "list.settings_changed", "list", lst.id, lst.title,
+         f'"{old_title}" → "{lst.title}"' if lst.title != old_title else "rules updated")
+    db.commit()
+    db.refresh(lst)
+    out = _list_out(lst)
+    await manager.broadcast(board.id, {"type": "list_updated", "data": out.model_dump(mode="json")})
+    return out
+
+
 @app.post("/api/boards/{board_id}/lists", response_model=schemas.ListOut)
 async def create_list(board_id: int, list_in: schemas.ListCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     _get_board_or_404(board_id, db)
@@ -892,11 +1006,13 @@ async def create_card(list_id: int, card_in: schemas.CardCreate, db: Session = D
     if not lst:
         raise HTTPException(404)
     _check_perm(lst.board_id, current_user, "can_add_card", db)
+    _check_enter(lst, current_user, db)
     max_pos = db.query(models.Card).filter(models.Card.list_id == list_id, models.Card.is_archived.is_(False)).count()
     card = models.Card(**card_in.model_dump(), list_id=list_id, position=max_pos)
     db.add(card)
     db.flush()
     _log(db, lst.board_id, current_user, "card.created", "card", card.id, card.title, f"in {lst.title}", card_id=card.id)
+    _apply_enter(lst, card, current_user, db)
     db.commit()
     db.refresh(card)
     await _broadcast_card(lst.board_id, card, "card_created")
@@ -933,6 +1049,10 @@ async def update_card(card_id: int, card_in: schemas.CardUpdate, db: Session = D
         target = db.query(models.List).filter(models.List.id == changes["list_id"], models.List.board_id == board_id).first()
         if not target:
             raise HTTPException(400, "Target list is not on this board")
+        _check_enter(target, current_user, db, card.id, card.list)
+        entering = (target, card.list)
+    else:
+        entering = None
 
     old_list_title = card.list.title
     for k, v in changes.items():
@@ -965,6 +1085,8 @@ async def update_card(card_id: int, card_in: schemas.CardUpdate, db: Session = D
             if "position" not in changes:
                 card.position = db.query(models.Card).filter(models.Card.list_id == v, models.Card.is_archived.is_(False)).count()
         setattr(card, k, v)
+    if entering:
+        _apply_enter(entering[0], card, current_user, db, entering[1])
     db.commit()
     db.refresh(card)
     await _broadcast_card(board_id, card)
@@ -1020,18 +1142,25 @@ async def reorder_cards(list_id: int, body: schemas.ReorderCards, db: Session = 
     board_id = lst.board_id
     _assert_board_member(board_id, current_user.id, db)
     cards = {c.id: c for c in db.query(models.Card).filter(models.Card.id.in_(body.card_ids)).all()}
+    arriving = [(c, c.list) for c in cards.values() if c.list_id != list_id and c.list and c.list.board_id == board_id]
+    for c, old in arriving:                       # check every rule before changing anything
+        _check_enter(lst, current_user, db, c.id, old)
+    effects = False
     for pos, card_id in enumerate(body.card_ids):
         c = cards.get(card_id)
-        if not c:
+        if not c or (c.list and c.list.board_id != board_id):
             continue
         if c.list_id != list_id:
-            old = db.query(models.List).filter(models.List.id == c.list_id).first()
+            old = c.list
             _log(db, board_id, current_user, "card.moved", "card", c.id, c.title,
                  f"{old.title if old else '?'} → {lst.title}", card_id=c.id)
+            c.list_id = list_id
+            effects = _apply_enter(lst, c, current_user, db, old) or effects
         c.position = pos
-        c.list_id = list_id
     db.commit()
     await manager.broadcast(board_id, {"type": "cards_reordered", "list_id": list_id, "card_ids": body.card_ids})
+    if effects:
+        await manager.broadcast(board_id, {"type": "board_refresh", "board_id": board_id})
 
 
 # ── Archive (lists + cards) ───────────────────────────────────────────────────
@@ -2779,10 +2908,6 @@ def _flag_out(f: models.DuplicateFlag, db: Session) -> dict:
 
 
 # ── Workload ──────────────────────────────────────────────────────────────────
-def _naive(d):
-    return d.replace(tzinfo=None) if d is not None else None
-
-
 @app.get("/api/boards/{board_id}/workload")
 def board_workload(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     """Open cards per board member, weighted into load points:

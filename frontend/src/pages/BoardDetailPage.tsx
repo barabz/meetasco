@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge } from 'lucide-react';
-import type { Board, Card, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock } from 'lucide-react';
+import type { Board, Card, List, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
+import ListSettingsModal from '../components/ListSettingsModal';
 import api from '../api/client';
 import Layout from '../components/Layout';
 import KanbanBoard from '../components/KanbanBoard';
@@ -93,6 +94,8 @@ export default function BoardDetailPage() {
   const [dupCanMerge, setDupCanMerge] = useState(false);
   const [mergeFlag, setMergeFlag] = useState<DuplicateFlag | null>(null);
   const [similarToast, setSimilarToast] = useState<{ title: string; hit: SimilarHit } | null>(null);
+  const [managingList, setManagingList] = useState<List | null>(null);
+  const [ruleToast, setRuleToast] = useState<string | null>(null);
   const [roles, setRoles] = useState<BoardRole[]>([]);
   const [listOpen, setListOpen] = useState(false);
   const [listTitle, setListTitle] = useState('');
@@ -198,8 +201,9 @@ export default function BoardDetailPage() {
           return { ...b, lists: [...b.lists, { ...d, cards: [] }] };
         }
         case 'list_updated': {
-          const d = msg.data as { id: number; title: string; position: number };
-          return { ...b, lists: b.lists.map(l => l.id === d.id ? { ...l, title: d.title, position: d.position } : l) };
+          const { cards: _cards, ...d } = msg.data as List;
+          void _cards;
+          return { ...b, lists: b.lists.map(l => l.id === d.id ? { ...l, ...d } : l) };
         }
         case 'list_deleted': {
           return { ...b, lists: b.lists.filter(l => l.id !== (msg.list_id as number)) };
@@ -889,6 +893,9 @@ export default function BoardDetailPage() {
             onBoardChange={setBoard}
             userPerms={userPerms}
             hideAddList
+            canManageLists={isOwner || myRole === 'owner' || myRole === 'admin' || !!currentUser?.is_admin}
+            onManageList={(l) => setManagingList(l)}
+            onRuleError={(m) => { setRuleToast(m); window.setTimeout(() => setRuleToast(null), 6000); reloadBoard(); }}
           />
         ) : (
           <BoardTable board={board} cardFilter={cardFilter} onCardClick={(card) => setSelectedCard(card)} />
@@ -915,6 +922,24 @@ export default function BoardDetailPage() {
         <MergeModal flag={mergeFlag} onClose={() => setMergeFlag(null)}
           onMerged={() => { setMergeFlag(null); reloadBoard(); loadDuplicates(); }} />
       )}
+      {managingList && (
+        <ListSettingsModal
+          list={managingList}
+          members={boardMembers}
+          roles={roles}
+          onClose={() => setManagingList(null)}
+          onSaved={(l) => setBoard((b) => (b ? { ...b, lists: b.lists.map((x) => (x.id === l.id ? { ...x, ...l, cards: x.cards } : x)) } : b))}
+        />
+      )}
+
+      {ruleToast && (
+        <div className="rule-toast" role="alert">
+          <Lock size={15} />
+          <span>{ruleToast}</span>
+          <button className="btn-ghost btn-icon" onClick={() => setRuleToast(null)} aria-label="Dismiss"><X size={14} /></button>
+        </div>
+      )}
+
       {similarToast && (
         <div className="similar-toast" role="status">
           <GitMerge size={16} />

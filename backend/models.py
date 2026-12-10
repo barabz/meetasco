@@ -102,6 +102,16 @@ class List(Base):
     is_archived = Column(Boolean, nullable=False, default=False)
     archived_at = Column(DateTime(timezone=True), nullable=True)
     created_at = Column(DateTime(timezone=True), default=datetime.utcnow)
+    # ── list rules (set in "Manage list") ──
+    color           = Column(String(20), nullable=True)
+    description     = Column(Text, nullable=True)
+    auto_complete   = Column(Boolean, nullable=False, default=False)   # mark cards done on arrival
+    reopen_on_leave = Column(Boolean, nullable=False, default=False)   # mark cards not done when they leave
+    wip_limit       = Column(Integer, nullable=True)                   # max open cards in the list
+    allowed_roles   = Column(Text, nullable=True)                      # JSON: ["admin","member","role:5"]; empty = everyone
+    restrict_leave  = Column(Boolean, nullable=False, default=False)   # allowed_roles also needed to move cards out
+    auto_assign_ids = Column(Text, nullable=True)                      # JSON user ids added to arriving cards
+    notify_ids      = Column(Text, nullable=True)                      # JSON user ids notified when a card arrives
     board      = relationship("Board", back_populates="lists")
     cards      = relationship("Card", back_populates="list", order_by="Card.position", cascade="all, delete-orphan")
 
