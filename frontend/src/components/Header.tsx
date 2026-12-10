@@ -1,5 +1,5 @@
 import { useState, useRef, useEffect } from 'react';
-import { Search, LogOut, Settings, Activity, ClipboardList, X, Command } from 'lucide-react';
+import { Search, LogOut, Settings, Activity, ClipboardList, X, Command, Sparkles } from 'lucide-react';
 import { useNavigate, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import Avatar from './Avatar';
@@ -29,8 +29,9 @@ export default function Header() {
 
   const handleLogout = () => {
     setDropdownOpen(false);
+    // leave the protected page first, otherwise its guard bounces to /login
+    navigate('/', { replace: true });
     logout();
-    navigate('/login');
   };
 
   return (
@@ -69,6 +70,7 @@ export default function Header() {
                 </div>
               </div>
               <div className="user-dropdown-divider" />
+              <button className="user-dropdown-item" onClick={() => { setDropdownOpen(false); navigate('/billing'); }}><Sparkles size={15} /><span>Plan &amp; billing</span></button>
               <button className="user-dropdown-item" onClick={() => setDropdownOpen(false)}><Settings size={15} /><span>Settings</span></button>
               <button className="user-dropdown-item" onClick={() => setDropdownOpen(false)}><Activity size={15} /><span>Activity</span></button>
               <button className="user-dropdown-item" onClick={() => setDropdownOpen(false)}><ClipboardList size={15} /><span>Tasks History</span></button>

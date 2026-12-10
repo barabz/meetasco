@@ -8,11 +8,13 @@ interface Props {
   canEdit: boolean;
   onChange: (next: string) => void;     // saves immediately
   onEdit: () => void;                   // switch to the text editor
-  onOpenItem: (item: DescItem) => void; // open the revision popup
+  onOpenItem?: (item: DescItem) => void; // open the revision popup
+  /** plain mode for a revision's own body: checkboxes only, no revision UI */
+  nested?: boolean;
 }
 
 /** Read view of a description: markdown plus clickable checklist items with revision badges. */
-export default function DescriptionView({ desc, canEdit, onChange, onEdit, onOpenItem }: Props) {
+export default function DescriptionView({ desc, canEdit, onChange, onEdit, onOpenItem, nested }: Props) {
   const blocks = useMemo(() => parseDescription(desc), [desc]);
   const prog = useMemo(() => descProgress(desc), [desc]);
   const pct = prog.total ? Math.round((prog.done / prog.total) * 100) : 0;
@@ -32,8 +34,8 @@ export default function DescriptionView({ desc, canEdit, onChange, onEdit, onOpe
   );
 
   return (
-    <div className="md-view dc-view">
-      {prog.total > 0 && (
+    <div className={`md-view dc-view${nested ? ' dc-view--nested' : ''}`}>
+      {!nested && prog.total > 0 && (
         <div className="dc-progress" aria-label={`Checklist ${prog.done} of ${prog.total} done`}>
           <span>{prog.done}/{prog.total} checked</span>
           {prog.openRevisions > 0 && <span className="dc-rev-count"><RotateCcw size={11} /> {prog.openRevisions} in revision</span>}
@@ -47,12 +49,22 @@ export default function DescriptionView({ desc, canEdit, onChange, onEdit, onOpe
             : null;
         }
         const it = b.item;
+        if (nested) {
+          return (
+            <div key={i} className={`dc-item${it.checked ? ' is-done' : ''}`}>
+              <div className="dc-row">
+                <Box checked={it.checked} line={it.line} label={it.text} />
+                <span className="dc-plain" dangerouslySetInnerHTML={{ __html: inline(it.text) }} />
+              </div>
+            </div>
+          );
+        }
         const rs = revisionState(it);
         return (
           <div key={i} className={`dc-item${it.checked ? ' is-done' : ''}${rs === 'open' ? ' is-rev' : ''}`}>
             <div className="dc-row">
               <Box checked={it.checked} line={it.line} label={it.text} />
-              <button type="button" className="dc-text" onClick={() => onOpenItem(it)} title="Open to pass or request a revision">
+              <button type="button" className="dc-text" onClick={() => onOpenItem?.(it)} title="Open to pass or request a revision">
                 <span dangerouslySetInnerHTML={{ __html: inline(it.text) || '<em>Untitled item</em>' }} />
                 {rs === 'open' && <span className="dc-badge dc-badge--open"><RotateCcw size={10} /> Revision{it.notes.length > 1 ? ` ×${it.notes.length}` : ''}</span>}
                 {rs === 'resolved' && <span className="dc-badge dc-badge--ok"><CheckCircle2 size={10} /> Revised</span>}

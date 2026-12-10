@@ -1,271 +1,316 @@
-import { useState, useEffect } from 'react';
-import { ChevronLeft, ChevronRight, Clock, AlertCircle, Calendar } from 'lucide-react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import { ChevronLeft, ChevronRight, Search, Check, CalendarDays, Clock, X } from 'lucide-react';
 import api from '../api/client';
 import Layout from '../components/Layout';
 
+interface Person { id: number; full_name: string; avatar_color: string }
 interface DeadlineItem {
   card_id: number;
   title: string;
   deadline: string;
+  start_date: string | null;
   board_id: number;
   board_title: string;
   board_color: string;
   list_title: string;
   is_completed: boolean;
+  priority: { name: string; color: string } | null;
+  members: Person[];
+}
+type View = 'day' | 'week' | 'month';
+interface Ev extends DeadlineItem { start: Date; end: Date; allDay: boolean }
+
+const HOUR_H = 64;
+const GMT = (() => { const m = -new Date().getTimezoneOffset(); const h = Math.trunc(m / 60), r = Math.abs(m % 60); return `GMT ${h >= 0 ? '+' : '−'}${String(Math.abs(h)).padStart(2, '0')}${r ? ':' + String(r).padStart(2, '0') : ''}`; })();                 // px per hour in the time grid
+const DOW = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+
+const sod = (d: Date) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const addDays = (d: Date, n: number) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
+const sameDay = (a: Date, b: Date) => a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth() && a.getDate() === b.getDate();
+const mondayOf = (d: Date) => addDays(sod(d), -((d.getDay() + 6) % 7));
+const fmtTime = (d: Date) => d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
+const hourLabel = (h: number) => (h === 0 ? '12 AM' : h < 12 ? `${h} AM` : h === 12 ? '12 PM' : `${h - 12} PM`);
+
+/** Deadlines are entered as wall-clock times; ignore any timezone tag the API adds. */
+const wall = (iso: string) => new Date(iso.replace(/(Z|[+-]\d{2}:?\d{2})$/, ''));
+
+/** A card becomes an event ending at its deadline; it starts at its start date (same day) or 1h earlier. */
+function toEvent(d: DeadlineItem): Ev {
+  const end = wall(d.deadline);
+  const allDay = end.getHours() === 0 && end.getMinutes() === 0;
+  let start = new Date(end.getTime() - 60 * 60 * 1000);
+  if (d.start_date) {
+    const s = wall(d.start_date);
+    if (sameDay(s, end) && s < end && !(s.getHours() === 0 && s.getMinutes() === 0)) start = s;
+  }
+  if (start.getDate() !== end.getDate()) start = sod(end);
+  return { ...d, start, end, allDay };
 }
 
-function getDaysInMonth(year: number, month: number) {
-  return new Date(year, month + 1, 0).getDate();
-}
-
-function getFirstDayOfMonth(year: number, month: number) {
-  return new Date(year, month, 1).getDay();
-}
-
-const MONTH_NAMES = ['January','February','March','April','May','June','July','August','September','October','November','December'];
-const DAY_NAMES = ['Sun','Mon','Tue','Wed','Thu','Fri','Sat'];
-
-function formatDeadline(iso: string) {
-  const d = new Date(iso);
-  return d.toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })
-    + ' · ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-}
-
-function startOfDay(d: Date) {
-  return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+function Avatars({ people, max = 2 }: { people: Person[]; max?: number }) {
+  if (!people.length) return null;
+  return (
+    <span className="cal-avs">
+      {people.slice(0, max).map((p) => <i key={p.id} style={{ background: p.avatar_color }} title={p.full_name}>{p.full_name[0]?.toUpperCase()}</i>)}
+      {people.length > max && <i className="more">+{people.length - max}</i>}
+    </span>
+  );
 }
 
 export default function CalendarPage() {
   const navigate = useNavigate();
-  const today = new Date();
-  const [year, setYear] = useState(today.getFullYear());
-  const [month, setMonth] = useState(today.getMonth());
-  const [deadlines, setDeadlines] = useState<DeadlineItem[]>([]);
-  const [selected, setSelected] = useState<number | null>(null);
+  const [items, setItems] = useState<DeadlineItem[] | null>(null);
+  const [view, setView] = useState<View>(() => (localStorage.getItem('taskboard_cal_view') as View) || 'week');
+  const [cursor, setCursor] = useState(() => sod(new Date()));
+  const [miniMonth, setMiniMonth] = useState(() => new Date(new Date().getFullYear(), new Date().getMonth(), 1));
+  const [q, setQ] = useState('');
+  const [hidden, setHidden] = useState<Set<number>>(new Set());
+  const [showDone, setShowDone] = useState(true);
+  const [now, setNow] = useState(() => new Date());
+  const gridRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    api.get('/api/deadlines').then(({ data }) => setDeadlines(data));
-  }, []);
+  useEffect(() => { api.get<DeadlineItem[]>('/api/deadlines').then((r) => setItems(r.data)).catch(() => setItems([])); }, []);
+  useEffect(() => { localStorage.setItem('taskboard_cal_view', view); }, [view]);
+  useEffect(() => { const t = setInterval(() => setNow(new Date()), 60_000); return () => clearInterval(t); }, []);
+  // open the time grid around the working day
+  useEffect(() => { if (view !== 'month' && gridRef.current) gridRef.current.scrollTop = HOUR_H * 7.5; }, [view, items]);
 
-  const prevMonth = () => {
-    if (month === 0) { setMonth(11); setYear((y) => y - 1); }
-    else setMonth((m) => m - 1);
-    setSelected(null);
-  };
-
-  const nextMonth = () => {
-    if (month === 11) { setMonth(0); setYear((y) => y + 1); }
-    else setMonth((m) => m + 1);
-    setSelected(null);
-  };
-
-  const daysInMonth = getDaysInMonth(year, month);
-  const firstDay = getFirstDayOfMonth(year, month);
-
-  const deadlinesByDay: Record<number, DeadlineItem[]> = {};
-  deadlines.forEach((d) => {
-    const date = new Date(d.deadline);
-    if (date.getFullYear() === year && date.getMonth() === month) {
-      const day = date.getDate();
-      if (!deadlinesByDay[day]) deadlinesByDay[day] = [];
-      deadlinesByDay[day].push(d);
+  const boards = useMemo(() => {
+    const m = new Map<number, { id: number; title: string; color: string; count: number }>();
+    for (const d of items ?? []) {
+      const b = m.get(d.board_id) ?? { id: d.board_id, title: d.board_title, color: d.board_color, count: 0 };
+      b.count++; m.set(d.board_id, b);
     }
-  });
+    return [...m.values()].sort((a, b) => a.title.localeCompare(b.title));
+  }, [items]);
 
-  const isToday = (day: number) =>
-    day === today.getDate() && month === today.getMonth() && year === today.getFullYear();
+  const people = useMemo(() => {
+    const m = new Map<number, Person>();
+    for (const d of items ?? []) for (const p of d.members ?? []) m.set(p.id, p);
+    return [...m.values()];
+  }, [items]);
 
-  // Right panel: group all deadlines (not just current month) into sections
-  const todayStart = startOfDay(today);
-  const tomorrowStart = new Date(todayStart.getTime() + 86400000);
-  const weekEnd = new Date(todayStart.getTime() + 7 * 86400000);
+  const events = useMemo(() => {
+    const term = q.trim().toLowerCase();
+    return (items ?? [])
+      .filter((d) => !hidden.has(d.board_id) && (showDone || !d.is_completed)
+        && (!term || d.title.toLowerCase().includes(term) || d.board_title.toLowerCase().includes(term)))
+      .map(toEvent);
+  }, [items, hidden, showDone, q]);
 
-  const pending = deadlines.filter((d) => !d.is_completed);
-  const overdue = pending.filter((d) => new Date(d.deadline) < today);
-  const dueToday = pending.filter((d) => {
-    const dd = new Date(d.deadline);
-    return dd >= todayStart && dd < tomorrowStart;
-  });
-  const upcoming = pending.filter((d) => {
-    const dd = new Date(d.deadline);
-    return dd >= tomorrowStart && dd < weekEnd;
-  });
-  const later = pending.filter((d) => new Date(d.deadline) >= weekEnd);
+  const days = useMemo(() => {
+    if (view === 'day') return [cursor];
+    const m = mondayOf(cursor);
+    return Array.from({ length: 7 }, (_, i) => addDays(m, i));
+  }, [view, cursor]);
 
-  const handleCardClick = (item: DeadlineItem) => {
-    navigate(`/boards/${item.board_id}`, { state: { openCardId: item.card_id } });
+  const step = (dir: number) => {
+    const next = view === 'month' ? new Date(cursor.getFullYear(), cursor.getMonth() + dir, 1) : addDays(cursor, dir * (view === 'week' ? 7 : 1));
+    setCursor(next);
+    setMiniMonth(new Date(next.getFullYear(), next.getMonth(), 1));
   };
+  const goToday = () => { const t = sod(new Date()); setCursor(t); setMiniMonth(new Date(t.getFullYear(), t.getMonth(), 1)); };
+  const pick = (d: Date) => { setCursor(d); if (view === 'month') setMiniMonth(new Date(d.getFullYear(), d.getMonth(), 1)); };
+  const open = (e: Ev) => navigate(`/boards/${e.board_id}`, { state: { openCardId: e.card_id } });
 
-  const selectedItems = selected ? (deadlinesByDay[selected] ?? []) : [];
+  const title = view === 'month'
+    ? `${MONTHS[cursor.getMonth()]} ${cursor.getFullYear()}`
+    : view === 'day'
+      ? cursor.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long', year: 'numeric' })
+      : (() => { const a = days[0], b = days[6]; return a.getMonth() === b.getMonth() ? `${a.getDate()} – ${b.getDate()} ${MONTHS[a.getMonth()]}, ${a.getFullYear()}` : `${a.getDate()} ${MONTHS[a.getMonth()].slice(0, 3)} – ${b.getDate()} ${MONTHS[b.getMonth()].slice(0, 3)}, ${b.getFullYear()}`; })();
+
+  // mini month grid (Mon-first)
+  const miniDays = useMemo(() => {
+    const start = mondayOf(miniMonth);
+    return Array.from({ length: 42 }, (_, i) => addDays(start, i));
+  }, [miniMonth]);
+  const weekStart = mondayOf(cursor);
+  const dueOn = (d: Date) => events.filter((e) => sameDay(e.end, d));
+
+  const upcoming = useMemo(() => [...events].filter((e) => !e.is_completed && e.end >= now).sort((a, b) => +a.end - +b.end).slice(0, 4), [events, now]);
 
   return (
     <Layout>
-      <div className="calendar-page">
-        <div className="calendar-header">
-          <h1 className="calendar-title">Calendar</h1>
-          <p className="calendar-subtitle">Card deadlines across all boards</p>
-        </div>
+      <div className="cal2">
+        {/* ── Left panel ── */}
+        <aside className="cal2-side">
+          <button className="cal2-today" onClick={goToday}><CalendarDays size={15} /> Jump to today</button>
 
-        <div className="calendar-layout">
-          {/* ── Left: calendar grid ── */}
-          <div className="calendar-container">
-            {/* Month nav */}
-            <div className="cal-nav">
-              <button className="cal-nav-btn" onClick={prevMonth}><ChevronLeft size={18} /></button>
-              <span className="cal-month-label">{MONTH_NAMES[month]} {year}</span>
-              <button className="cal-nav-btn" onClick={nextMonth}><ChevronRight size={18} /></button>
-            </div>
-
-            {/* Day headers */}
-            <div className="cal-grid">
-              {DAY_NAMES.map((d) => (
-                <div key={d} className="cal-day-name">{d}</div>
-              ))}
-
-              {Array.from({ length: firstDay }).map((_, i) => (
-                <div key={`empty-${i}`} className="cal-cell cal-cell--empty" />
-              ))}
-
-              {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => {
-                const items = deadlinesByDay[day] ?? [];
-                const hasOverdue = items.some((d) => !d.is_completed && new Date(d.deadline) < today);
+          <section className="cal2-mini">
+            <header>
+              <strong>{MONTHS[miniMonth.getMonth()]} {miniMonth.getFullYear()}</strong>
+              <span>
+                <button onClick={() => setMiniMonth(new Date(miniMonth.getFullYear(), miniMonth.getMonth() - 1, 1))} aria-label="Previous month"><ChevronLeft size={14} /></button>
+                <button onClick={() => setMiniMonth(new Date(miniMonth.getFullYear(), miniMonth.getMonth() + 1, 1))} aria-label="Next month"><ChevronRight size={14} /></button>
+              </span>
+            </header>
+            <div className="cal2-mini-grid">
+              {DOW.map((d) => <span key={d} className="dow">{d[0]}</span>)}
+              {miniDays.map((d, i) => {
+                const inWeek = view === 'week' && d >= weekStart && d < addDays(weekStart, 7);
+                const cls = [
+                  'd',
+                  d.getMonth() !== miniMonth.getMonth() ? 'out' : '',
+                  inWeek ? 'wk' : '',
+                  inWeek && d.getDay() === 1 ? 'wk-s' : '',
+                  inWeek && d.getDay() === 0 ? 'wk-e' : '',
+                  sameDay(d, cursor) ? 'sel' : '',
+                  sameDay(d, now) ? 'now' : '',
+                ].join(' ');
                 return (
-                  <div
-                    key={day}
-                    className={[
-                      'cal-cell',
-                      isToday(day) ? 'cal-cell--today' : '',
-                      selected === day ? 'cal-cell--selected' : '',
-                      items.length ? 'cal-cell--has-events' : '',
-                    ].join(' ')}
-                    onClick={() => setSelected(selected === day ? null : day)}
-                  >
-                    <span className={`cal-day-num${hasOverdue ? ' cal-day-overdue' : ''}`}>{day}</span>
-                    <div className="cal-dots">
-                      {items.slice(0, 3).map((item) => (
-                        <span key={item.card_id} className="cal-dot" style={{ background: item.board_color }} />
-                      ))}
-                      {items.length > 3 && <span className="cal-dot-more">+{items.length - 3}</span>}
-                    </div>
+                  <button key={i} className={cls} onClick={() => pick(d)} aria-label={d.toDateString()}>
+                    {d.getDate()}{dueOn(d).length > 0 && <i />}
+                  </button>
+                );
+              })}
+            </div>
+          </section>
+
+          <section className="cal2-group">
+            <header><strong>My boards</strong><small>{boards.length}</small></header>
+            {boards.length === 0 && <p className="cal2-empty">No deadlines yet.</p>}
+            {boards.map((b) => {
+              const on = !hidden.has(b.id);
+              return (
+                <label key={b.id} className="cal2-check">
+                  <span className="cal2-dot" style={{ background: b.color }} />
+                  <span className="cal2-check-name">{b.title}</span>
+                  <small>{b.count}</small>
+                  <input type="checkbox" checked={on} onChange={() => setHidden((h) => { const n = new Set(h); if (n.has(b.id)) n.delete(b.id); else n.add(b.id); return n; })} />
+                  <i className={`cal2-box${on ? ' on' : ''}`} style={on ? { background: b.color, borderColor: b.color } : undefined}>{on && <Check size={11} strokeWidth={3} />}</i>
+                </label>
+              );
+            })}
+            <label className="cal2-check cal2-check--muted">
+              <span className="cal2-check-name">Show completed</span>
+              <input type="checkbox" checked={showDone} onChange={() => setShowDone((v) => !v)} />
+              <i className={`cal2-box${showDone ? ' on' : ''}`}>{showDone && <Check size={11} strokeWidth={3} />}</i>
+            </label>
+          </section>
+
+          <section className="cal2-group cal2-next">
+            <header><strong>Up next</strong></header>
+            {upcoming.length === 0 && <p className="cal2-empty">Nothing due. Enjoy the calm.</p>}
+            {upcoming.map((e) => (
+              <button key={e.card_id} onClick={() => open(e)}>
+                <span className="cal2-dot" style={{ background: e.board_color }} />
+                <span><strong>{e.title}</strong><small>{e.end.toLocaleDateString('en-US', { month: 'short', day: 'numeric' })} · {fmtTime(e.end)}</small></span>
+              </button>
+            ))}
+          </section>
+        </aside>
+
+        {/* ── Main ── */}
+        <section className="cal2-main">
+          <header className="cal2-head">
+            <div className="cal2-title">
+              <h1>{title}</h1>
+              <span className="cal2-nav">
+                <button onClick={() => step(-1)} aria-label="Previous"><ChevronLeft size={16} /></button>
+                <button onClick={() => step(1)} aria-label="Next"><ChevronRight size={16} /></button>
+              </span>
+            </div>
+            <div className="cal2-seg" role="tablist" aria-label="Calendar view">
+              {(['day', 'week', 'month'] as View[]).map((v) => (
+                <button key={v} role="tab" aria-selected={view === v} className={view === v ? 'on' : ''} onClick={() => setView(v)}>{v[0].toUpperCase() + v.slice(1)}</button>
+              ))}
+            </div>
+          </header>
+          <div className="cal2-tools">
+            <div className="cal2-search">
+              <Search size={15} />
+              <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Search cards or boards" aria-label="Search calendar" />
+              {q && <button onClick={() => setQ('')} aria-label="Clear"><X size={13} /></button>}
+            </div>
+            <span className="cal2-people"><Avatars people={people} max={4} /></span>
+          </div>
+
+          {items === null ? <p className="cal2-loading">Loading…</p> : view === 'month' ? (
+            <div className="cal2-month">
+              {DOW.map((d) => <span key={d} className="dow">{d}</span>)}
+              {Array.from({ length: 42 }, (_, i) => addDays(mondayOf(new Date(cursor.getFullYear(), cursor.getMonth(), 1)), i)).map((d, i) => {
+                const list = dueOn(d);
+                return (
+                  <div key={i} className={`mday${d.getMonth() !== cursor.getMonth() ? ' out' : ''}${sameDay(d, now) ? ' now' : ''}`} onDoubleClick={() => { setCursor(d); setView('day'); }}>
+                    <span className="mnum">{d.getDate()}</span>
+                    {list.slice(0, 3).map((e) => (
+                      <button key={e.card_id} className={`mchip${e.is_completed ? ' done' : ''}`} style={{ '--ec': e.board_color } as React.CSSProperties} onClick={() => open(e)} title={`${e.title} · ${e.board_title}`}>
+                        <i />{!e.allDay && <time>{fmtTime(e.end).replace(':00', '')}</time>}<span>{e.title}</span>
+                      </button>
+                    ))}
+                    {list.length > 3 && <button className="mmore" onClick={() => { setCursor(d); setView('day'); }}>+{list.length - 3} more</button>}
                   </div>
                 );
               })}
             </div>
-
-            {/* Selected day panel */}
-            {selected && (
-              <div className="cal-day-panel">
-                <h3 className="cal-day-panel-title">
-                  {MONTH_NAMES[month]} {selected}, {year}
-                  <span className="cal-day-panel-count">{selectedItems.length} deadline{selectedItems.length !== 1 ? 's' : ''}</span>
-                </h3>
-                {selectedItems.length === 0 ? (
-                  <p className="cal-day-panel-empty">No deadlines this day.</p>
-                ) : (
-                  <div className="cal-day-items">
-                    {selectedItems.map((item) => (
-                      <div
-                        key={item.card_id}
-                        className={`cal-day-item${item.is_completed ? ' cal-day-item--done' : ''}`}
-                        onClick={() => handleCardClick(item)}
-                      >
-                        <span className="cal-day-item-dot" style={{ background: item.board_color }} />
-                        <div className="cal-day-item-info">
-                          <span className="cal-day-item-title">{item.title}</span>
-                          <span className="cal-day-item-meta">{item.board_title} · {item.list_title}</span>
-                        </div>
-                        {item.is_completed && <span className="cal-day-item-badge">Done</span>}
+          ) : (
+            <div className={`cal2-week cal2-week--${view}`}>
+              <div className="cal2-week-head" style={{ gridTemplateColumns: `64px repeat(${days.length}, 1fr)` }}>
+                <span className="gmt">{GMT}</span>
+                {days.map((d) => (
+                  <span key={+d} className={`wd${sameDay(d, now) ? ' now' : ''}${sameDay(d, cursor) && view === 'week' ? ' sel' : ''}`} onClick={() => setCursor(d)}>
+                    {DOW[(d.getDay() + 6) % 7]} <b>{d.getDate()}</b>
+                  </span>
+                ))}
+              </div>
+              {/* all-day / date-only deadlines */}
+              <div className="cal2-allday" style={{ gridTemplateColumns: `64px repeat(${days.length}, 1fr)` }}>
+                <span className="gmt">All day</span>
+                {days.map((d) => (
+                  <div key={+d} className="ad-cell">
+                    {events.filter((e) => e.allDay && sameDay(e.end, d)).map((e) => (
+                      <button key={e.card_id} className={`mchip${e.is_completed ? ' done' : ''}`} style={{ '--ec': e.board_color } as React.CSSProperties} onClick={() => open(e)} title={e.title}><i /><span>{e.title}</span></button>
+                    ))}
+                  </div>
+                ))}
+              </div>
+              <div className="cal2-grid" ref={gridRef}>
+                <div className="cal2-grid-inner" style={{ gridTemplateColumns: `64px repeat(${days.length}, 1fr)`, height: HOUR_H * 24 }}>
+                  <div className="gutter">{Array.from({ length: 24 }, (_, h) => <span key={h} style={{ top: h * HOUR_H }}>{h ? hourLabel(h) : ''}</span>)}</div>
+                  {days.map((d) => {
+                    const list = events.filter((e) => !e.allDay && sameDay(e.end, d)).sort((a, b) => +a.start - +b.start);
+                    // simple overlap lanes
+                    const lanes: Ev[][] = [];
+                    const lane = new Map<number, number>();
+                    for (const e of list) {
+                      let i = lanes.findIndex((l) => l[l.length - 1].end <= e.start);
+                      if (i === -1) { lanes.push([e]); i = lanes.length - 1; } else lanes[i].push(e);
+                      lane.set(e.card_id, i);
+                    }
+                    const n = Math.max(1, lanes.length);
+                    return (
+                      <div key={+d} className={`col${sameDay(d, now) ? ' now' : ''}`}>
+                        {list.map((e) => {
+                          const top = (e.start.getHours() + e.start.getMinutes() / 60) * HOUR_H;
+                          const h = Math.max(44, ((+e.end - +e.start) / 3_600_000) * HOUR_H - 4);
+                          const li = lane.get(e.card_id) ?? 0;
+                          const overdue = !e.is_completed && e.end < now;
+                          return (
+                            <button key={e.card_id} className={`ev${e.is_completed ? ' done' : ''}${overdue ? ' late' : ''}`}
+                              style={{ top: top + 2, height: h, left: `calc(${(li / n) * 100}% + 4px)`, width: `calc(${100 / n}% - 8px)`, '--ec': e.board_color } as React.CSSProperties}
+                              onClick={() => open(e)} title={`${e.title} · ${e.board_title}`}>
+                              <strong>{e.title}</strong>
+                              <small><Clock size={10} /> {fmtTime(e.start)} – {fmtTime(e.end)}</small>
+                              {h > 70 && <span className="ev-foot"><Avatars people={e.members} />{e.priority && <em style={{ '--pc': e.priority.color } as React.CSSProperties}>{e.priority.name}</em>}</span>}
+                            </button>
+                          );
+                        })}
                       </div>
-                    ))}
-                  </div>
-                )}
+                    );
+                  })}
+                  {days.some((d) => sameDay(d, now)) && (
+                    <div className="nowline" style={{ top: (now.getHours() + now.getMinutes() / 60) * HOUR_H }}>
+                      <span>{fmtTime(now)}</span>
+                    </div>
+                  )}
+                </div>
               </div>
-            )}
-          </div>
-
-          {/* ── Right: upcoming deadlines panel ── */}
-          <aside className="cal-sidebar">
-            <div className="cal-sidebar-header">
-              <Calendar size={16} />
-              <span>Upcoming Deadlines</span>
             </div>
-
-            {pending.length === 0 ? (
-              <p className="cal-sidebar-empty">No pending deadlines.</p>
-            ) : (
-              <div className="cal-sidebar-sections">
-
-                {overdue.length > 0 && (
-                  <div className="cal-sidebar-section">
-                    <div className="cal-sidebar-section-label cal-sidebar-section-label--overdue">
-                      <AlertCircle size={12} /> Overdue
-                    </div>
-                    {overdue.sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime()).map((item) => (
-                      <DeadlineCard key={item.card_id} item={item} onClick={handleCardClick} overdue />
-                    ))}
-                  </div>
-                )}
-
-                {dueToday.length > 0 && (
-                  <div className="cal-sidebar-section">
-                    <div className="cal-sidebar-section-label cal-sidebar-section-label--today">
-                      <Clock size={12} /> Today
-                    </div>
-                    {dueToday.sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime()).map((item) => (
-                      <DeadlineCard key={item.card_id} item={item} onClick={handleCardClick} />
-                    ))}
-                  </div>
-                )}
-
-                {upcoming.length > 0 && (
-                  <div className="cal-sidebar-section">
-                    <div className="cal-sidebar-section-label">
-                      <Clock size={12} /> Next 7 days
-                    </div>
-                    {upcoming.sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime()).map((item) => (
-                      <DeadlineCard key={item.card_id} item={item} onClick={handleCardClick} />
-                    ))}
-                  </div>
-                )}
-
-                {later.length > 0 && (
-                  <div className="cal-sidebar-section">
-                    <div className="cal-sidebar-section-label">
-                      <Calendar size={12} /> Later
-                    </div>
-                    {later.sort((a, b) => new Date(a.deadline).getTime() - new Date(b.deadline).getTime()).map((item) => (
-                      <DeadlineCard key={item.card_id} item={item} onClick={handleCardClick} />
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </aside>
-        </div>
+          )}
+        </section>
       </div>
     </Layout>
-  );
-}
-
-function DeadlineCard({ item, onClick, overdue }: { item: DeadlineItem; onClick: (item: DeadlineItem) => void; overdue?: boolean }) {
-  const d = new Date(item.deadline);
-  const dateStr = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-  const timeStr = d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit' });
-
-  return (
-    <button
-      className={`cal-deadline-card${overdue ? ' cal-deadline-card--overdue' : ''}`}
-      onClick={() => onClick(item)}
-    >
-      <div className="cal-deadline-accent" style={{ background: item.board_color }} />
-      <div className="cal-deadline-body">
-        <span className="cal-deadline-title">{item.title}</span>
-        <span className="cal-deadline-meta">{item.board_title} · {item.list_title}</span>
-        <span className={`cal-deadline-time${overdue ? ' cal-deadline-time--overdue' : ''}`}>
-          {dateStr} at {timeStr}
-        </span>
-      </div>
-    </button>
   );
 }

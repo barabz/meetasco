@@ -1,7 +1,8 @@
-import { GripVertical, CalendarClock, CheckSquare, MessageSquare, Paperclip, Flag, RotateCcw } from 'lucide-react';
+import { GripVertical, CalendarClock, CheckSquare, MessageSquare, Paperclip, Flag, RotateCcw, GitMerge } from 'lucide-react';
 import type { Card } from '../types';
 import DeadlineBadge from './DeadlineBadge';
 import { descProgress } from '../utils/descChecklist';
+import { useDuplicates } from './duplicates';
 
 interface Props {
   card: Card;
@@ -16,6 +17,9 @@ export default function KanbanCard({ card, onClick, onPointerDownDrag, isDraggin
   const items = (card.checklists ?? []).flatMap((c) => c.items);
   const done = items.filter((i) => i.is_done).length;
   const dp = descProgress(card.description);
+  const dupCtx = useDuplicates();
+  const dupFlags = dupCtx.flagged.get(card.id);
+  const topDup = dupFlags ? [...dupFlags].sort((a, b) => b.score - a.score)[0] : undefined;
   // one-line preview: first prose line, markdown/checklist markers stripped
   const preview = (card.description ?? '').split(/\r?\n/)
     .map((l) => l.replace(/^\s*(#{1,3}\s+|[-*]\s+|\d+\.\s+|>\s?)?(\[[ xX]?\]\s*)?/, '').replace(/\*\*|`/g, '').trim())
@@ -43,8 +47,15 @@ export default function KanbanCard({ card, onClick, onPointerDownDrag, isDraggin
       <div className="card-body">
         {card.cover_color && <div className="card-cover" style={{ background: card.cover_color }} />}
 
-        {(card.priority || card.labels.length > 0 || dp.openRevisions > 0) && (
+        {(card.priority || card.labels.length > 0 || dp.openRevisions > 0 || !!dupFlags) && (
           <div className="card-top">
+            {dupFlags && (
+              <button type="button" className="card-dup"
+                title={topDup ? `${topDup.score}% similar to “${(topDup.card.id === card.id ? topDup.similar : topDup.card).title}”. Click to ${dupCtx.canMerge ? 'review and merge' : 'see it'}.` : undefined}
+                onClick={(e) => { e.stopPropagation(); if (topDup && dupCtx.canMerge) dupCtx.review(topDup); else dupCtx.openPanel(); }}>
+                <GitMerge size={10} /> Duplicate? {topDup && <b>{topDup.score}%</b>}
+              </button>
+            )}
             {dp.openRevisions > 0 && (
               <span className="card-rev" title={`${dp.openRevisions} checklist item${dp.openRevisions === 1 ? '' : 's'} need revision`}>
                 <RotateCcw size={10} /> Revision{dp.openRevisions > 1 ? ` ×${dp.openRevisions}` : ''}

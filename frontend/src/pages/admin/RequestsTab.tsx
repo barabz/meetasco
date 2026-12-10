@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Check, X, Infinity as InfinityIcon } from 'lucide-react';
 import api from '../../api/client';
+import { RequestsInsights } from './InsightSections';
 import { type LimitRequest, type TabProps, errMsg, initials, timeAgo } from './shared';
 
 interface Props extends TabProps {
@@ -19,7 +20,7 @@ function RequestRow({ r, canEdit, notify, defaultLimit, done }: {
   const approve = async () => {
     try {
       await api.post(`/api/admin/limit-requests/${r.id}/approve`, { limit: mode === 'unlimited' ? null : Number(limit) });
-      notify(mode === 'unlimited' ? `${r.user.full_name} now has unlimited collaborators` : `${r.user.full_name} can now have ${limit} collaborators`);
+      notify(mode === 'unlimited' ? `${r.user.full_name} got 30 days of Pro` : `${r.user.full_name} can now have ${limit} collaborators`);
       done();
     } catch (e) { notify(errMsg(e, 'Could not approve'), true); }
   };
@@ -48,7 +49,7 @@ function RequestRow({ r, canEdit, notify, defaultLimit, done }: {
             ) : (
               <>
                 <select className="adm-input adm-input--sm" value={mode} onChange={(e) => setMode(e.target.value as 'unlimited' | 'limit')} aria-label="Approval type">
-                  <option value="unlimited">Unlimited</option>
+                  <option value="unlimited">30 days Pro (free)</option>
                   <option value="limit">Set limit</option>
                 </select>
                 {mode === 'limit' && <input className="adm-input adm-input--sm" type="number" min={1} value={limit} onChange={(e) => setLimit(e.target.value)} aria-label="New limit" />}
@@ -78,6 +79,8 @@ export default function RequestsTab({ canEdit, notify, defaultLimit, onChanged }
   useEffect(() => { load(); }, [load]);
 
   return (
+    <>
+    <RequestsInsights />
     <div className="admin-section">
       <div className="adm-toolbar">
         <div className="adm-pills" role="group" aria-label="Filter requests">
@@ -86,7 +89,7 @@ export default function RequestsTab({ canEdit, notify, defaultLimit, onChanged }
         </div>
       </div>
       <p className="admin-section-sub">
-        Owners ask here when their board hits its collaborator limit. Approving "Unlimited" turns on the single invite and member permission for that user.
+        Owners ask here when their board hits its collaborator limit. Approve with a free month of Pro (unlimited collaborators), or a higher fixed limit. Owners can also just pay for Pro themselves on the Billing page.
       </p>
       {rows === null ? <p className="admin-empty">Loading…</p> : rows.length === 0 ? (
         <p className="admin-empty">{filter === 'pending' ? 'No pending requests.' : 'No requests yet.'}</p>
@@ -99,5 +102,6 @@ export default function RequestsTab({ canEdit, notify, defaultLimit, onChanged }
         </div>
       )}
     </div>
+    </>
   );
 }

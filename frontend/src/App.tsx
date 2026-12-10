@@ -8,15 +8,20 @@ import CalendarPage from './pages/CalendarPage';
 import MembersPage from './pages/MembersPage';
 import InvitePage from './pages/InvitePage';
 import AdminPage from './pages/AdminPage';
+import BillingPage from './pages/BillingPage';
+import LandingPage from './pages/LandingPage';
+
+/** After an explicit logout go to the landing page; otherwise (expired link, deep link) ask to sign in. */
+const signedOutTarget = () => (sessionStorage.getItem('meetasco_signed_out') ? '/' : '/login');
 
 function ProtectedRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated } = useAuth();
-  return isAuthenticated ? <>{children}</> : <Navigate to="/login" replace />;
+  return isAuthenticated ? <>{children}</> : <Navigate to={signedOutTarget()} replace />;
 }
 
 function AdminRoute({ children }: { children: React.ReactNode }) {
   const { isAuthenticated, user } = useAuth();
-  if (!isAuthenticated) return <Navigate to="/login" replace />;
+  if (!isAuthenticated) return <Navigate to={signedOutTarget()} replace />;
   return user?.is_admin || user?.is_support ? <>{children}</> : <Navigate to="/" replace />;
 }
 
@@ -25,12 +30,15 @@ function AppRoutes() {
   return (
     <Routes>
       <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <LoginPage />} />
-      <Route path="/" element={<ProtectedRoute><HomePage /></ProtectedRoute>} />
+      <Route path="/" element={isAuthenticated ? <HomePage /> : <LandingPage />} />
+      <Route path="/welcome" element={<LandingPage />} />
       <Route path="/calendar" element={<ProtectedRoute><CalendarPage /></ProtectedRoute>} />
       <Route path="/members" element={<ProtectedRoute><MembersPage /></ProtectedRoute>} />
       <Route path="/boards/:id" element={<ProtectedRoute><BoardDetailPage /></ProtectedRoute>} />
       <Route path="/invite/:token" element={<ProtectedRoute><InvitePage /></ProtectedRoute>} />
+      <Route path="/billing" element={<ProtectedRoute><BillingPage /></ProtectedRoute>} />
       <Route path="/admin" element={<AdminRoute><AdminPage /></AdminRoute>} />
+      <Route path="/admin/:tab" element={<AdminRoute><AdminPage /></AdminRoute>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
   );

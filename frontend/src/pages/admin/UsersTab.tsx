@@ -4,6 +4,7 @@ import {
   ChevronDown, ChevronRight, KeyRound, UserX, UserCheck, LogOut, Eye, Trash2, Download, Save,
 } from 'lucide-react';
 import api from '../../api/client';
+import { UsersInsights } from './InsightSections';
 import { useAuth } from '../../context/AuthContext';
 import type { User } from '../../types';
 import {
@@ -116,8 +117,8 @@ function ManagePanel({ u, users, canEdit, notify, reload, defaultLimit, isMe }: 
 
         <h4>Collaborator limit</h4>
         <p className="adm-hint">
-          One limit for invites <em>and</em> board members. {u.is_admin || u.unlimited_invites
-            ? 'Unlimited is on, so this number is ignored.'
+          Maximum collaborators per board this person owns (invite links are always unlimited). {u.is_admin || isPro(u)
+            ? 'Pro is active, so this number is ignored.'
             : `Leave blank to use the default (${defaultLimit}).`}
         </p>
         <div className="adm-inline">
@@ -138,6 +139,17 @@ function ManagePanel({ u, users, canEdit, notify, reload, defaultLimit, isMe }: 
           <span>Support admin <small>Can view the console but change nothing</small></span>
           <Toggle label={`Support admin for ${u.username}`} on={!!u.is_support} disabled={!canEdit || !!u.is_admin}
             onChange={() => patch({ is_support: !u.is_support }, u.is_support ? `@${u.username} lost support access` : `@${u.username} is now a read-only support admin`)} />
+        </div>
+        <div className="adm-switch-row">
+          <span>Pro plan <small>{u.is_admin ? 'Admins already have every Pro feature'
+            : isPro(u) ? (isOpenEndedPro(u)
+              ? 'Unlimited collaborators · on until you turn it off'
+              : `Unlimited collaborators · paid until ${new Date(u.pro_until!).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}`)
+            : 'Unlimited collaborators on boards they own'}</small></span>
+          <Toggle label={`Pro plan for ${u.username}`} on={!!u.is_admin || isPro(u)} disabled={!canEdit || !!u.is_admin}
+            onChange={() => (isPro(u)
+              ? patch({ clear_pro: true }, `Pro turned off for @${u.username}`)
+              : patch({ pro_days: 3650 }, `Pro turned on for @${u.username}`))} />
         </div>
 
         {canEdit && (
@@ -203,6 +215,10 @@ function ManagePanel({ u, users, canEdit, notify, reload, defaultLimit, isMe }: 
   );
 }
 
+const isPro = (u: { pro_until?: string | null }) => !!u.pro_until && new Date(u.pro_until) > new Date();
+/** Pro switched on by an admin (set years ahead) rather than a paid 30-day plan. */
+const isOpenEndedPro = (u: { pro_until?: string | null }) => !!u.pro_until && new Date(u.pro_until).getTime() - new Date().getTime() > 3 * 365 * 86400000;
+
 export default function UsersTab({ users, search, canEdit, notify, reload, defaultLimit }: Props) {
   const { user: me } = useAuth();
   const [open, setOpen] = useState<number | null>(null);
@@ -234,6 +250,8 @@ export default function UsersTab({ users, search, canEdit, notify, reload, defau
   };
 
   return (
+    <>
+    <UsersInsights />
     <div className="admin-table-wrap">
       <div className="adm-toolbar">
         <span className="admin-muted">{rows.length} user{rows.length === 1 ? '' : 's'}</span>
@@ -245,8 +263,8 @@ export default function UsersTab({ users, search, canEdit, notify, reload, defau
       {canEdit && selected.size > 0 && (
         <div className="adm-bulk" role="toolbar" aria-label="Bulk actions">
           <strong>{selected.size} selected</strong>
-          <button className="btn-ghost btn-sm" onClick={() => bulk('grant_unlimited', 'Granted unlimited')}>Grant unlimited</button>
-          <button className="btn-ghost btn-sm" onClick={() => bulk('revoke_unlimited', 'Revoked unlimited')}>Revoke unlimited</button>
+          <button className="btn-ghost btn-sm" onClick={() => bulk('grant_pro', 'Gave 30 days of Pro')}>Give 30 days Pro</button>
+          <button className="btn-ghost btn-sm" onClick={() => bulk('revoke_pro', 'Revoked Pro')}>Revoke Pro</button>
           <span className="adm-inline">
             <input className="adm-input adm-input--sm" type="number" min={1} placeholder="Limit" value={bulkLimit} onChange={(e) => setBulkLimit(e.target.value)} />
             <button className="btn-ghost btn-sm" disabled={!bulkLimit} onClick={() => bulk('set_limit', 'Set limit', Number(bulkLimit))}>Set limit</button>
@@ -269,7 +287,7 @@ export default function UsersTab({ users, search, canEdit, notify, reload, defau
             <th>Boards</th>
             <th>Last active</th>
             <th>Collab limit</th>
-            <th>Unlimited<br />invites</th>
+            <th>Plan</th>
             <th>Status</th>
             <th aria-label="Manage" />
           </tr>
@@ -297,13 +315,11 @@ export default function UsersTab({ users, search, canEdit, notify, reload, defau
                   <td className="admin-muted">{timeAgo(u.last_login_at)}</td>
                   <td><LimitLabel u={u} /></td>
                   <td>
-                    <Toggle
-                      label={`Unlimited invites for ${u.username}`}
-                      on={!!u.unlimited_invites || !!u.is_admin}
-                      disabled={!canEdit || !!u.is_admin}
-                      onChange={() => quick(u, { unlimited_invites: !u.unlimited_invites },
-                        u.unlimited_invites ? `@${u.username} is back to ${u.collaborator_limit ?? defaultLimit} collaborators per board` : `@${u.username} can now have unlimited collaborators`)}
-                    />
+                    <div className="adm-plan">
+                      {u.is_admin ? <span className="plan-pill plan-pill--admin">Admin</span>
+                        : isPro(u) ? <span className="plan-pill plan-pill--pro" title={`Until ${new Date(u.pro_until!).toLocaleDateString()}`}>Pro</span>
+                        : <span className="plan-pill">Free</span>}
+                    </div>
                   </td>
                   <td>
                     <span className={`admin-status${u.is_active === false ? ' admin-status--off' : ''}`}>{u.is_active === false ? 'Suspended' : 'Active'}</span>
@@ -335,5 +351,6 @@ export default function UsersTab({ users, search, canEdit, notify, reload, defau
       </table>
       {rows.length === 0 && <p className="admin-empty">No users match "{search}".</p>}
     </div>
+    </>
   );
 }

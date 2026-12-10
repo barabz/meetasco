@@ -5,6 +5,7 @@ import type { List, Card } from '../types';
 import KanbanCard from './KanbanCard';
 import api from '../api/client';
 import { useFlip } from '../hooks/useFlip';
+import { useDuplicates } from './duplicates';
 
 export interface DragState {
   cardId: number;
@@ -44,6 +45,7 @@ export default function KanbanColumn({
   const [editingTitle, setEditingTitle] = useState(false);
   const [listTitle, setListTitle] = useState(list.title);
   const flipRef = useFlip<HTMLDivElement>();
+  const { checkSimilar } = useDuplicates();
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
   useEffect(() => {
@@ -91,6 +93,7 @@ export default function KanbanColumn({
     try {
       const { data } = await api.post(`/api/lists/${list.id}/cards`, { title: newCardTitle.trim() });
       onCardAdded(list.id, data);
+      checkSimilar(data.id, data.title);
       setNewCardTitle('');
       setAddingCard(false);
     } catch (err) {

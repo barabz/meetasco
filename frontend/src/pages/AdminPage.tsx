@@ -1,14 +1,15 @@
 import { useCallback, useEffect, useState } from 'react';
-import { useLocation } from 'react-router-dom';
+import { useLocation, useNavigate, useParams } from 'react-router-dom';
+import { ADMIN_TABS, isAdminTab, type AdminTab } from './admin/nav';
 import {
-  ShieldCheck, Users, LayoutGrid, Activity, Search, Infinity as InfinityIcon, Inbox, ScrollText,
+  ShieldCheck, Users, LayoutGrid, Activity, Search, Inbox, ScrollText,
   BarChart3, HardDrive, Settings, Eye,
 } from 'lucide-react';
 import Layout from '../components/Layout';
 import api from '../api/client';
 import { useAuth } from '../context/AuthContext';
 import {
-  type AdminUser, type AdminBoard, type AdminStats, QuotaBar, errMsg, fmtBytes,
+  type AdminUser, type AdminBoard, type AdminStats, errMsg,
 } from './admin/shared';
 import UsersTab from './admin/UsersTab';
 import BoardsTab from './admin/BoardsTab';
@@ -17,19 +18,28 @@ import AuditTab from './admin/AuditTab';
 import AnalyticsTab from './admin/AnalyticsTab';
 import StorageTab from './admin/StorageTab';
 import SettingsTab from './admin/SettingsTab';
+import OverviewTab from './admin/OverviewTab';
 
-type Tab = 'overview' | 'users' | 'boards' | 'requests' | 'audit' | 'analytics' | 'storage' | 'settings';
+type Tab = AdminTab;
 
 export default function AdminPage() {
   const { user: me } = useAuth();
   const location = useLocation();
   const canEdit = !!me?.is_admin;   // support admins get a read-only console
-  const [tab, setTab] = useState<Tab>((location.state as { tab?: Tab } | null)?.tab ?? 'overview');
+  const navigate = useNavigate();
+  const params = useParams<{ tab?: string }>();
+  const stateTab = (location.state as { tab?: Tab } | null)?.tab;
+  const tab: Tab = isAdminTab(params.tab) ? params.tab : stateTab ?? 'overview';
+  const setTab = (t: Tab) => navigate(`/admin/${t}`);
+  const meta = ADMIN_TABS.find((t) => t.key === tab)!;
   const [stats, setStats] = useState<AdminStats | null>(null);
   const [users, setUsers] = useState<AdminUser[]>([]);
   const [boards, setBoards] = useState<AdminBoard[]>([]);
   const [loading, setLoading] = useState(true);
-  const [search, setSearch] = useState('');
+  // search box is per section: switching sections starts with an empty search
+  const [searchBox, setSearchBox] = useState<{ tab: string; q: string }>({ tab: '', q: '' });
+  const search = searchBox.tab === tab ? searchBox.q : '';
+  const setSearch = (q: string) => setSearchBox({ tab, q });
   const [toast, setToast] = useState<{ msg: string; error?: boolean } | null>(null);
 
   const notify = useCallback((msg: string, error = false) => {
@@ -52,9 +62,9 @@ export default function AdminPage() {
 
   const grantUnlimitedToOwner = async (ownerId: number, name: string) => {
     try {
-      await api.patch(`/api/admin/users/${ownerId}`, { unlimited_invites: true });
+      await api.patch(`/api/admin/users/${ownerId}`, { pro_days: 30 });
       await loadAll();
-      notify(`${name} can now have unlimited collaborators`);
+      notify(`${name} got 30 days of Pro (unlimited collaborators)`);
     } catch (e) { notify(errMsg(e, 'Update failed'), true); }
   };
 
@@ -78,10 +88,11 @@ export default function AdminPage() {
       <div className="admin-page">
         <div className="admin-header">
           <div className="admin-header-title">
-            <div className="admin-header-icon"><ShieldCheck size={20} /></div>
+            <div className="admin-header-icon"><meta.icon size={19} /></div>
             <div>
-              <h1>Admin console</h1>
-              <p>Manage users, limits, boards and system settings across the workspace.</p>
+              <span className="admin-crumb"><ShieldCheck size={12} /> Admin</span>
+              <h1>{meta.title}</h1>
+              <p>{meta.sub}</p>
             </div>
           </div>
           {(tab === 'users' || tab === 'boards') && (
@@ -100,7 +111,7 @@ export default function AdminPage() {
           <div className="adm-readonly" role="note"><Eye size={14} /> You have read-only support access. You can look around and export, but not change anything.</div>
         )}
 
-        <div className="admin-tabs" role="tablist">
+        <div className="admin-tabs admin-tabs--mobile" role="tablist">
           {tabs.map(([key, label, Icon, badge]) => (
             <button
               key={key}
@@ -115,57 +126,11 @@ export default function AdminPage() {
           ))}
         </div>
 
-        {loading ? (
+        {loading && (tab === 'users' || tab === 'boards') ? (
           <p className="admin-empty">Loading…</p>
         ) : (
           <>
-            {tab === 'overview' && stats && (
-              <div className="admin-overview">
-                {pending > 0 && (
-                  <button className="adm-alert" onClick={() => setTab('requests')}>
-                    <Inbox size={16} />
-                    <span><strong>{pending} collaborator-limit request{pending === 1 ? '' : 's'}</strong> waiting for review</span>
-                    <em>Review →</em>
-                  </button>
-                )}
-                <div className="admin-stats">
-                  <div className="admin-stat"><span>Users</span><strong>{stats.users}</strong><small>{stats.active_users} active · {stats.suspended_users} suspended</small></div>
-                  <div className="admin-stat"><span>Admins</span><strong>{stats.admins}</strong><small>{stats.support_admins} read-only support</small></div>
-                  <div className="admin-stat"><span>Unlimited invites</span><strong>{stats.unlimited_users}</strong><small>Everyone else is capped at {stats.default_limit} unless customised</small></div>
-                  <div className="admin-stat"><span>Boards</span><strong>{stats.boards}</strong><small>{stats.boards_at_limit} at limit · {stats.archived_boards} archived</small></div>
-                  <div className="admin-stat"><span>Cards</span><strong>{stats.cards}</strong><small>{stats.completed_cards} completed</small></div>
-                  <div className={`admin-stat${stats.overdue_cards ? ' admin-stat--warn' : ''}`}><span>Overdue cards</span><strong>{stats.overdue_cards}</strong><small>Past deadline, not done</small></div>
-                  <div className="admin-stat"><span>Active invite links</span><strong>{stats.active_invites}</strong><small>Across all boards</small></div>
-                  <div className="admin-stat"><span>Storage used</span><strong>{fmtBytes(stats.storage_bytes)}</strong><small>Attachments</small></div>
-                </div>
-
-                <section className="admin-section">
-                  <h2>Boards at their collaborator limit</h2>
-                  <p className="admin-section-sub">Invites and members share one limit. These owners can't add anyone else until you raise it.</p>
-                  {boardsAtLimit.length === 0 ? (
-                    <p className="admin-empty">No boards are at their limit.</p>
-                  ) : (
-                    <div className="admin-list">
-                      {boardsAtLimit.map((b) => (
-                        <div key={b.id} className="admin-list-row">
-                          <span className="admin-dot" style={{ background: b.color }} />
-                          <div className="admin-list-main">
-                            <strong>{b.title}</strong>
-                            <small>Owner: {b.owner.full_name} (@{b.owner.username})</small>
-                          </div>
-                          <QuotaBar used={b.collaborators} limit={b.collaborator_limit} />
-                          {canEdit && (
-                            <button className="btn-primary btn-sm" onClick={() => grantUnlimitedToOwner(b.owner.id, b.owner.full_name)}>
-                              <InfinityIcon size={14} /> Grant unlimited
-                            </button>
-                          )}
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </section>
-              </div>
-            )}
+            {tab === 'overview' && <OverviewTab canEdit={canEdit} boardsAtLimit={boardsAtLimit} onGrantPro={grantUnlimitedToOwner} />}
 
             {tab === 'users' && <UsersTab users={users} search={search} canEdit={canEdit} notify={notify} reload={loadAll} defaultLimit={defaultLimit} />}
             {tab === 'boards' && <BoardsTab boards={boards} users={users} search={search} canEdit={canEdit} notify={notify} reload={loadAll} />}

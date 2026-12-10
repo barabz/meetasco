@@ -1,39 +1,93 @@
 /**
  * Checklists that live inside a card description (plain text, so nothing new in the DB).
  *
- *   - [ ] Item to check           ← top-level item ("[] " or "[x] " work too)
- *     > Revision · Jane · Dec 8, 2026: Fix the hover colour   ← revision note (indented "> ")
- *     - [ ] Sub-check for the revision                        ← revision sub-item (indented)
+ *   - [ ] Item to check                         ← top-level item ("[] " or "[x] " work too)
+ *     > Revision · Jane · Dec 8, 2026           ← a revision header (indented "> ")
+ *     **What's wrong:** the hover colour         ← the revision's own description (indented 2 spaces,
+ *     - [ ] Fix hover                              any markdown; checkboxes count as revision checks)
+ *     > Revision · John · Dec 9, 2026           ← another revision
+ *     …
+ *
+ * Older one-line revisions ("  > Revision · who · when: note") still read fine: the note
+ * becomes the first line of that revision's description.
  */
 export interface SubItem { line: number; checked: boolean; text: string }
 export interface Note { line: number; text: string }
-export interface DescItem { line: number; checked: boolean; text: string; notes: Note[]; subs: SubItem[]; end: number }
+export interface Revision {
+  index: number;          // 1-based
+  headerLine: number;
+  author: string;
+  when: string;
+  body: string;           // de-indented markdown (legacy inline note included as first line)
+  bodyStart: number;      // first body line (headerLine + 1)
+  end: number;            // last line belonging to this revision
+  legacy: boolean;        // old one-line note stored on the header line
+  checks: SubItem[];      // absolute line numbers
+}
+export interface DescItem {
+  line: number; checked: boolean; text: string; end: number;
+  revisions: Revision[];
+  notes: Note[];          // one per revision header (kept for badges)
+  subs: SubItem[];        // every revision check
+}
 export type Block = { kind: 'md'; text: string } | { kind: 'check'; item: DescItem };
 
 const TOP = /^ ?(?:[-*]\s+)?\[( |x|X)?\]\s?(.*)$/;
-const SUB = /^\s{2,}(?:[-*]\s+)?\[( |x|X)?\]\s?(.*)$/;
-const NOTE = /^\s{2,}>\s?(.*)$/;
+const CHILD = /^ {2}/;
+const HEADER = /^ {2}>\s?(.*)$/;
+const CHECK = /^\s*(?:[-*]\s+)?\[( |x|X)?\]\s?(.*)$/;
+const isOn = (c?: string) => !!c && c !== ' ';
 
 export function splitLines(desc: string) { return desc.replace(/\r/g, '').split('\n'); }
+
+/** Split a stored header into who/when(/legacy note). */
+export function parseNote(text: string) {
+  const m = text.match(/^Revision · ([^·]+) · ([^:]+?)(?::\s*(.*))?$/);
+  return m ? { author: m[1].trim(), when: m[2].trim(), body: (m[3] ?? '').trim() } : { author: '', when: '', body: text };
+}
 
 export function parseDescription(desc: string): Block[] {
   const lines = splitLines(desc);
   const blocks: Block[] = [];
   let md: string[] = [];
   const flush = () => { if (md.length) { blocks.push({ kind: 'md', text: md.join('\n') }); md = []; } };
+
   for (let i = 0; i < lines.length; i++) {
     const m = lines[i].match(TOP);
     if (!m) { md.push(lines[i]); continue; }
     flush();
-    const item: DescItem = { line: i, checked: !!m[1] && m[1] !== ' ', text: m[2], notes: [], subs: [], end: i };
-    while (i + 1 < lines.length) {
-      const n = lines[i + 1].match(NOTE);
-      const s = lines[i + 1].match(SUB);
-      if (n) item.notes.push({ line: i + 1, text: n[1] });
-      else if (s) item.subs.push({ line: i + 1, checked: !!s[1] && s[1] !== ' ', text: s[2] });
-      else break;
-      i++; item.end = i;
+    const item: DescItem = { line: i, checked: isOn(m[1]), text: m[2], end: i, revisions: [], notes: [], subs: [] };
+    let cur: Revision | null = null;
+    let bodyLines: string[] = [];
+    const close = () => {
+      if (!cur) return;
+      cur.body = bodyLines.join('\n').replace(/\s+$/, '');
+      item.revisions.push(cur);
+      bodyLines = [];
+    };
+    while (i + 1 < lines.length && CHILD.test(lines[i + 1])) {
+      i++;
+      const h = lines[i].match(HEADER);
+      if (h) {
+        close();
+        const p = parseNote(h[1]);
+        cur = { index: item.revisions.length + 1, headerLine: i, author: p.author, when: p.when, body: '', bodyStart: i + 1, end: i, checks: [], legacy: !!p.body };
+        if (p.body) bodyLines.push(p.body);
+        item.notes.push({ line: i, text: h[1] });
+      } else {
+        if (!cur) {   // checks without a header (very old data) → an implicit revision
+          cur = { index: item.revisions.length + 1, headerLine: -1, author: '', when: '', body: '', bodyStart: i, end: i, checks: [], legacy: false };
+          item.notes.push({ line: i, text: '' });
+        }
+        const body = lines[i].slice(2);
+        bodyLines.push(body);
+        const c = body.match(CHECK);
+        if (c) { const s = { line: i, checked: isOn(c[1]), text: c[2] }; cur.checks.push(s); item.subs.push(s); }
+      }
+      if (cur) cur.end = i;
+      item.end = i;
     }
+    close();
     blocks.push({ kind: 'check', item });
   }
   flush();
@@ -45,11 +99,11 @@ export const items = (desc: string) =>
 
 export type RevisionState = 'none' | 'open' | 'resolved';
 export function revisionState(it: DescItem): RevisionState {
-  if (!it.notes.length) return 'none';
+  if (!it.revisions.length) return 'none';
   return !it.checked || it.subs.some((s) => !s.checked) ? 'open' : 'resolved';
 }
 
-/** done/total across items and their revision sub-items, plus open revision count. */
+/** done/total across items and their revision checks, plus open revision count. */
 export function descProgress(desc: string | null | undefined) {
   if (!desc) return { done: 0, total: 0, openRevisions: 0 };
   let done = 0, total = 0, openRevisions = 0;
@@ -71,20 +125,36 @@ export function toggleLine(desc: string, line: number, value?: boolean): string 
   return lines.join('\n');
 }
 
-/** Append a revision note (+ optional sub-checks) under an item and re-open it. */
-export function addRevision(desc: string, it: DescItem, note: string, subs: string[], author: string, when: string): string {
+/** Indent a markdown body so it stays attached to its item (blank lines keep the indent). */
+const indentBody = (body: string) => body.replace(/\r/g, '').replace(/\s+$/, '').split('\n').map((l) => `  ${l}`);
+
+/** Append a revision (rich markdown body) under an item and re-open it. */
+export function addRevision(desc: string, it: DescItem, body: string, author: string, when: string): string {
   const lines = splitLines(desc);
-  const add: string[] = [];
-  if (note.trim()) add.push(`  > Revision · ${author} · ${when}: ${note.trim().replace(/\n+/g, ' ')}`);
-  else add.push(`  > Revision · ${author} · ${when}`);
-  for (const s of subs) if (s.trim()) add.push(`  - [ ] ${s.trim()}`);
+  const add = [`  > Revision · ${author} · ${when}`, ...(body.trim() ? indentBody(body) : [])];
   lines.splice(it.end + 1, 0, ...add);
   lines[it.line] = lines[it.line].replace(/\[( |x|X)?\]/, '[ ]');
   return lines.join('\n');
 }
 
-/** Split a stored note into who/when/text for display. */
-export function parseNote(text: string) {
-  const m = text.match(/^Revision · ([^·]+) · ([^:]+)(?::\s*(.*))?$/);
-  return m ? { author: m[1].trim(), when: m[2].trim(), body: (m[3] ?? '').trim() } : { author: '', when: '', body: text };
+/** Replace a revision's description (also folds a legacy inline note into the body). */
+export function updateRevision(desc: string, rev: Revision, body: string): string {
+  const lines = splitLines(desc);
+  const header = rev.headerLine >= 0 ? [`  > Revision · ${rev.author || 'Someone'} · ${rev.when || ''}`.replace(/ · $/, '')] : [];
+  const start = rev.headerLine >= 0 ? rev.headerLine : rev.bodyStart;
+  lines.splice(start, rev.end - start + 1, ...header, ...(body.trim() ? indentBody(body) : []));
+  return lines.join('\n');
+}
+
+/** Remove a revision entirely. */
+export function deleteRevision(desc: string, rev: Revision): string {
+  const lines = splitLines(desc);
+  const start = rev.headerLine >= 0 ? rev.headerLine : rev.bodyStart;
+  lines.splice(start, rev.end - start + 1);
+  return lines.join('\n');
+}
+
+/** Map a line inside a revision body (0-based, as rendered) back to the description line. */
+export function bodyLineToAbsolute(rev: Revision, relLine: number): number {
+  return rev.legacy ? rev.bodyStart + relLine - 1 : rev.bodyStart + relLine;
 }
