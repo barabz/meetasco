@@ -3,6 +3,7 @@ import { Megaphone, Plus, Save, X } from 'lucide-react';
 import api from '../../api/client';
 import { SettingsStatus } from './InsightSections';
 import { type TabProps, Toggle, errMsg } from './shared';
+import Loader from '../../components/Loader';
 
 interface PriorityDef { name: string; color: string }
 interface Settings {
@@ -27,7 +28,7 @@ export default function SettingsTab({ canEdit, notify }: TabProps) {
     api.get<Settings>('/api/admin/settings').then((r) => { setSaved(r.data); setForm(r.data); });
   }, []);
 
-  if (!form || !saved) return <p className="admin-empty">Loading…</p>;
+  if (!form || !saved) return <Loader label="Loading settings" />;
   const dirty = JSON.stringify(form) !== JSON.stringify(saved);
   const set = <K extends keyof Settings>(k: K, v: Settings[K]) => setForm((f) => (f ? { ...f, [k]: v } : f));
 

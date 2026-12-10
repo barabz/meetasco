@@ -8,7 +8,9 @@ import json as _json
 class UserCreate(BaseModel):
     username: str
     email: str
-    full_name: str
+    full_name: str = ""
+    first_name: Optional[str] = None
+    last_name: Optional[str] = None
     password: str
     confirm_password: Optional[str] = None
 

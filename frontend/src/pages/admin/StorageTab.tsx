@@ -3,6 +3,7 @@ import { Trash2 } from 'lucide-react';
 import api from '../../api/client';
 import { StorageInsights } from './InsightSections';
 import { type TabProps, errMsg, fmtBytes, timeAgo } from './shared';
+import Loader from '../../components/Loader';
 
 interface Storage {
   total_bytes: number;
@@ -39,7 +40,7 @@ export default function StorageTab({ canEdit, notify }: TabProps) {
     catch (e) { notify(errMsg(e, 'Delete failed'), true); }
   };
 
-  if (!data) return <p className="admin-empty">Loading…</p>;
+  if (!data) return <Loader label="Loading storage" />;
 
   return (
     <>

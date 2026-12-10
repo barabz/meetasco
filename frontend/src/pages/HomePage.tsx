@@ -6,6 +6,8 @@ import type { BoardSummary } from '../types';
 import { useAuth } from '../context/AuthContext';
 import Layout from '../components/Layout';
 import HomeDashboard from '../components/HomeDashboard';
+import Loader from '../components/Loader';
+import BoardCardMenu from '../components/BoardCardMenu';
 
 const COLORS = ['#D97757', '#C46644', '#7B8C60', '#5A90A8', '#B85040', '#CBCADB'];
 const RECENT_KEY = 'taskboard_recent';
@@ -23,11 +25,15 @@ export function trackBoardView(id: number, title: string, color: string) {
   } catch {}
 }
 
-function BoardCard({ board, onNavigate, index = 0 }: { board: BoardSummary; onNavigate: (id: number) => void; index?: number }) {
+interface CardActions { userId?: number; onSaved: (b: BoardSummary) => void; onArchived: (id: number) => void }
+
+function BoardCard({ board, onNavigate, index = 0, actions }: { board: BoardSummary; onNavigate: (id: number) => void; index?: number; actions: CardActions }) {
   return (
     <div className="board-card" onClick={() => onNavigate(board.id)} style={{ '--i': index, '--bc': board.color } as React.CSSProperties}
       role="link" tabIndex={0} onKeyDown={(e) => { if (e.key === 'Enter') onNavigate(board.id); }}>
       <div className="board-card-accent" style={{ background: board.color }} />
+      <BoardCardMenu board={board} isOwner={board.owner_id === actions.userId} onOpen={() => onNavigate(board.id)}
+        onSaved={actions.onSaved} onArchived={actions.onArchived} />
       <div className="board-card-body">
         <h3 className="board-card-title">{board.title}{board.is_demo && <span className="demo-badge">Demo</span>}</h3>
         {board.description && <p className="board-card-desc">{board.description}</p>}
@@ -37,11 +43,11 @@ function BoardCard({ board, onNavigate, index = 0 }: { board: BoardSummary; onNa
   );
 }
 
-function BoardGrid({ boards, onNavigate }: { boards: BoardSummary[]; onNavigate: (id: number) => void }) {
+function BoardGrid({ boards, onNavigate, actions }: { boards: BoardSummary[]; onNavigate: (id: number) => void; actions: CardActions }) {
   return (
     <div className="boards-grid">
       {boards.map((board, i) => (
-        <BoardCard key={board.id} board={board} onNavigate={onNavigate} index={i} />
+        <BoardCard key={board.id} board={board} onNavigate={onNavigate} index={i} actions={actions} />
       ))}
     </div>
   );
@@ -86,7 +92,7 @@ export default function HomePage() {
   }, []);
 
   const handleCreate = async () => {
-    if (!form.title.trim()) return;
+    if (!form.title.trim() || creating) return;
     setCreating(true);
     try {
       const { data } = await api.post('/api/boards', form);
@@ -111,6 +117,15 @@ export default function HomePage() {
     .filter((b): b is BoardSummary => !!b);
 
   const ownBoards = boards.filter((b) => b.owner_id === user?.id);
+  const actions: CardActions = {
+    userId: user?.id,
+    onSaved: (b) => setBoards((prev) => prev.map((x) => (x.id === b.id ? { ...x, ...b } : x))),
+    onArchived: (id) => {
+      setBoards((prev) => prev.filter((x) => x.id !== id));
+      setArchived(null);
+      try { localStorage.setItem(RECENT_KEY, JSON.stringify(getRecentBoards().filter((r) => r.id !== id))); } catch { /* ignore */ }
+    },
+  };
 
   return (
     <Layout>
@@ -175,7 +190,7 @@ export default function HomePage() {
             )}
 
             {!loading && boards.map((board, i) => (
-              <BoardCard key={board.id} board={board} onNavigate={handleNavigate} index={i + 1} />
+              <BoardCard key={board.id} board={board} onNavigate={handleNavigate} index={i + 1} actions={actions} />
             ))}
           </div>
         </section>
@@ -190,7 +205,7 @@ export default function HomePage() {
                 <Clock size={18} /> Recently Viewed
               </h2>
             </div>
-            <BoardGrid boards={recentBoards} onNavigate={handleNavigate} />
+            <BoardGrid boards={recentBoards} onNavigate={handleNavigate} actions={actions} />
           </section>
         )}
 
@@ -202,7 +217,7 @@ export default function HomePage() {
                 <Star size={18} /> Own Boards
               </h2>
             </div>
-            <BoardGrid boards={ownBoards} onNavigate={handleNavigate} />
+            <BoardGrid boards={ownBoards} onNavigate={handleNavigate} actions={actions} />
           </section>
         )}
 
@@ -212,7 +227,7 @@ export default function HomePage() {
             <Archive size={15} /> {showArchived ? 'Hide archived boards' : 'Show archived boards'}
           </button>
           {showArchived && (
-            archived === null ? <p className="panel-empty">Loading…</p>
+            archived === null ? <Loader size="sm" label="Loading archived boards" className="panel-loader" />
             : archived.length === 0 ? <p className="panel-empty">No archived boards.</p>
             : (
               <div className="boards-grid" style={{ marginTop: 12 }}>

@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye } from 'lucide-react';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown } from 'lucide-react';
 import type { Board, Card, List, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import ListSettingsModal from '../components/ListSettingsModal';
 import api from '../api/client';
@@ -23,6 +23,7 @@ import type { BoardFilters } from '../components/BoardToolbar';
 import { trackBoardView } from './HomePage';
 import { useWebSocket } from '../hooks/useWebSocket';
 import type { WsMessage } from '../hooks/useWebSocket';
+import Loader from '../components/Loader';
 
 interface BoardInvite {
   id: number;
@@ -101,6 +102,12 @@ export default function BoardDetailPage() {
   const [similarToast, setSimilarToast] = useState<{ title: string; hit: SimilarHit } | null>(null);
   const [managingList, setManagingList] = useState<List | null>(null);
   const [ruleToast, setRuleToast] = useState<string | null>(null);
+  const listLock = useRef(false);
+  const zoomKey = `meetasco_zoom_${id}`;
+  const [zoom, setZoom] = useState<number>(() => Number(localStorage.getItem(`meetasco_zoom_${id}`)) || 100);
+  const changeZoom = (z: number) => { const v = Math.min(130, Math.max(50, Math.round(z / 10) * 10)); setZoom(v); localStorage.setItem(zoomKey, String(v)); };
+  const [dupMin, setDupMin] = useState(() => localStorage.getItem(`meetasco_dupmin_${id}`) === '1');
+  const toggleDupMin = () => setDupMin((v) => { localStorage.setItem(`meetasco_dupmin_${id}`, v ? '0' : '1'); return !v; });
   const [roles, setRoles] = useState<BoardRole[]>([]);
   const [listOpen, setListOpen] = useState(false);
   const [listTitle, setListTitle] = useState('');
@@ -122,6 +129,14 @@ export default function BoardDetailPage() {
   // demo boards are open to everyone, but only real members can change them
   const isDemoViewer = !!board?.is_demo && !currentUser?.is_admin && !loading
     && !boardMembers.some((m) => m.user.id === currentUser?.id);
+
+  // not a member of the demo: jump to your own private copy of it (made on first visit)
+  useEffect(() => {
+    if (!isDemoViewer || !board) return;
+    api.get<{ id: number }>(`/api/boards/${board.id}/my-copy`)
+      .then(({ data }) => { if (data.id !== board.id) navigate(`/boards/${data.id}`, { replace: true }); })
+      .catch(() => {});
+  }, [isDemoViewer, board, navigate]);
 
   const userPerms: UserPerms = (() => {
     if (isDemoViewer) return NO_PERMS;
@@ -424,7 +439,8 @@ export default function BoardDetailPage() {
 
   const createList = async () => {
     const t = listTitle.trim();
-    if (!t || !board) return;
+    if (!t || !board || listLock.current) return;
+    listLock.current = true;
     setListBusy(true);
     try {
       const { data } = await api.post(`/api/boards/${board.id}/lists`, { title: t });
@@ -432,7 +448,7 @@ export default function BoardDetailPage() {
       setListTitle('');
       setListOpen(false);
       requestAnimationFrame(() => { const el = document.querySelector('.kanban-board'); if (el) el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' }); });
-    } finally { setListBusy(false); }
+    } finally { setListBusy(false); listLock.current = false; }
   };
 
   const reloadBoard = async () => {
@@ -471,10 +487,10 @@ export default function BoardDetailPage() {
     setSelectedCard(null);
   };
 
-  if (loading) {
+  if (loading || isDemoViewer) {
     return (
       <Layout collapseSidebar boardsPanel>
-        <div className="loading-state">Loading board...</div>
+        <Loader size="lg" label={isDemoViewer ? 'Opening your copy of this board' : 'Loading board'} className="loading-state" />
       </Layout>
     );
   }
@@ -738,7 +754,7 @@ export default function BoardDetailPage() {
                       />
                     )}
                     {tool === 'activity' && (
-                      activityLoading ? <p className="panel-empty">Loading…</p> : <ActivityFeed items={activity} />
+                      activityLoading ? <Loader size="sm" label="Loading activity" className="panel-loader" /> : <ActivityFeed items={activity} />
                     )}
                     {tool === 'media' && (
                       <MediaPanel boardId={board.id} onOpenCard={(cid) => {
@@ -858,6 +874,14 @@ export default function BoardDetailPage() {
                   </select>
                 </label>
               )}
+              {view === 'kanban' && (
+                <div className="board-zoom" role="group" aria-label="Board zoom">
+                  <button type="button" onClick={() => changeZoom(zoom - 10)} disabled={zoom <= 50} aria-label="Zoom out" title="Zoom out"><ZoomOut size={14} /></button>
+                  <input type="range" min={50} max={130} step={10} value={zoom} onChange={(e) => changeZoom(Number(e.target.value))} aria-label="Board zoom" />
+                  <button type="button" onClick={() => changeZoom(zoom + 10)} disabled={zoom >= 130} aria-label="Zoom in" title="Zoom in"><ZoomIn size={14} /></button>
+                  <button type="button" className="board-zoom-pct" onClick={() => changeZoom(100)} title="Reset to 100%">{zoom}%</button>
+                </div>
+              )}
               {userPerms.can_add_list && (
                 <div className="add-list-wrap">
                   <button className="btn-primary add-task-btn" onClick={() => setListOpen((v) => !v)} aria-expanded={listOpen}>
@@ -888,7 +912,12 @@ export default function BoardDetailPage() {
           </div>
         )}
 
-        {dups.length > 0 && (
+        {dups.length > 0 && dupMin && (
+          <button className="dup-banner-mini" onClick={toggleDupMin} title="Show the duplicates banner">
+            <GitMerge size={13} /> {dups.length} possible duplicate{dups.length === 1 ? '' : 's'} <ChevronDown size={13} />
+          </button>
+        )}
+        {dups.length > 0 && !dupMin && (
           <div className="dup-banner" role="status">
             <span className="dup-banner-ic"><GitMerge size={15} /></span>
             <span className="dup-banner-text">
@@ -900,6 +929,7 @@ export default function BoardDetailPage() {
               <button className="btn-ghost btn-sm" onClick={() => setMergeFlag([...dups].sort((a, b) => b.score - a.score)[0])}>Merge the closest pair</button>
             )}
             <button className="btn-primary btn-sm" onClick={() => setTool('duplicates')}>{dupCanMerge ? 'Review duplicates' : 'See duplicates'}</button>
+            <button className="btn-ghost btn-icon dup-banner-min" onClick={toggleDupMin} aria-label="Minimize" title="Minimize"><ChevronUp size={15} /></button>
           </div>
         )}
 
@@ -912,7 +942,7 @@ export default function BoardDetailPage() {
             onCardClick={(card) => setSelectedCard(card)}
             onBoardChange={setBoard}
             userPerms={userPerms}
-            hideAddList
+            zoom={zoom / 100}
             canManageLists={isOwner || myRole === 'owner' || myRole === 'admin' || !!currentUser?.is_admin}
             onManageList={(l) => setManagingList(l)}
             onRuleError={(m) => { setRuleToast(m); window.setTimeout(() => setRuleToast(null), 6000); reloadBoard(); }}

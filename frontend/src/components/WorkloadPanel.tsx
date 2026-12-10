@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { ChevronDown, AlertTriangle, CalendarClock, Flame, Layers, Info, UserPlus } from 'lucide-react';
 import api from '../api/client';
+import Loader from './Loader';
 
 interface WCard {
   id: number; title: string; list: string; deadline: string | null;
@@ -52,7 +53,7 @@ export default function WorkloadPanel({ boardId, refreshKey, onOpenCard }: { boa
   }, [data, capacity, sort]);
 
   if (error) return <p className="panel-empty">{error}</p>;
-  if (!data) return <p className="panel-empty">Loading workload…</p>;
+  if (!data) return <Loader size="sm" label="Loading workload" className="panel-loader" />;
 
   const over = rows.filter((r) => statusOf(r.pct) === 'over');
   const freest = [...rows].sort((a, b) => a.points - b.points)[0];

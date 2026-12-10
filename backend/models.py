@@ -48,7 +48,8 @@ class Board(Base):
     owner_id        = Column(BigInteger, ForeignKey("users.id"), nullable=False)
     is_archived     = Column(Boolean, nullable=False, default=False)
     archived_at     = Column(DateTime(timezone=True), nullable=True)
-    is_demo         = Column(Boolean, nullable=False, default=False)   # shown to every account, view-only for non-members
+    is_demo         = Column(Boolean, nullable=False, default=False)   # template: everyone else gets a private copy
+    demo_source_id  = Column(BigInteger, ForeignKey("boards.id", ondelete="SET NULL"), nullable=True, index=True)   # this board is someone's copy of that demo
     created_at  = Column(DateTime(timezone=True), default=datetime.utcnow)
     owner       = relationship("User", back_populates="boards")
     lists       = relationship("List",  back_populates="board", order_by="List.position",  cascade="all, delete-orphan")

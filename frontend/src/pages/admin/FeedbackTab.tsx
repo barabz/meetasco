@@ -4,6 +4,7 @@ import { format, formatDistanceToNow } from 'date-fns';
 import api from '../../api/client';
 import { renderMarkdown } from '../../utils/markdown';
 import { type TabProps, errMsg } from './shared';
+import Loader from '../../components/Loader';
 
 type Status = 'new' | 'reviewing' | 'planned' | 'resolved' | 'closed';
 type Kind = 'bug' | 'suggestion' | 'other';
@@ -104,7 +105,7 @@ export default function FeedbackTab({ canEdit, notify }: TabProps) {
         </label>
       </div>
 
-      {!data ? <p className="panel-empty">Loading…</p> : items.length === 0 ? (
+      {!data ? <Loader label="Loading feedback" /> : items.length === 0 ? (
         <div className="afb-empty"><Inbox size={24} /><p>No feedback here.</p></div>
       ) : (
         <div className="afb-panes">

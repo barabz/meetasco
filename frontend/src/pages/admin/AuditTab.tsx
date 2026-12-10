@@ -4,6 +4,7 @@ import { format, parseISO } from 'date-fns';
 import api from '../../api/client';
 import { AuditInsights } from './InsightSections';
 import { type TabProps, downloadExport } from './shared';
+import Loader from '../../components/Loader';
 
 interface LogItem {
   id: number;
@@ -102,7 +103,7 @@ export default function AuditTab({ notify }: TabProps) {
         </tbody>
       </table>
       {data && data.items.length === 0 && <p className="admin-empty">Nothing matches those filters.</p>}
-      {!data && <p className="admin-empty">Loading…</p>}
+      {!data && <Loader label="Loading audit log" />}
 
       {data && data.total > PAGE && (
         <div className="adm-pager">

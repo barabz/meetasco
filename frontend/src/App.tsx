@@ -11,6 +11,9 @@ import AdminPage from './pages/AdminPage';
 import BillingPage from './pages/BillingPage';
 import LandingPage from './pages/LandingPage';
 import FeedbackPage from './pages/FeedbackPage';
+import SettingsPage from './pages/SettingsPage';
+import ActivityPage from './pages/ActivityPage';
+import TasksHistoryPage from './pages/TasksHistoryPage';
 
 /** After an explicit logout go to the landing page; otherwise (expired link, deep link) ask to sign in. */
 const signedOutTarget = () => (sessionStorage.getItem('meetasco_signed_out') ? '/' : '/login');
@@ -39,6 +42,9 @@ function AppRoutes() {
       <Route path="/invite/:token" element={<ProtectedRoute><InvitePage /></ProtectedRoute>} />
       <Route path="/billing" element={<ProtectedRoute><BillingPage /></ProtectedRoute>} />
       <Route path="/feedback" element={<ProtectedRoute><FeedbackPage /></ProtectedRoute>} />
+      <Route path="/settings" element={<ProtectedRoute><SettingsPage /></ProtectedRoute>} />
+      <Route path="/activity" element={<ProtectedRoute><ActivityPage /></ProtectedRoute>} />
+      <Route path="/tasks" element={<ProtectedRoute><TasksHistoryPage /></ProtectedRoute>} />
       <Route path="/admin" element={<AdminRoute><AdminPage /></AdminRoute>} />
       <Route path="/admin/:tab" element={<AdminRoute><AdminPage /></AdminRoute>} />
       <Route path="*" element={<Navigate to="/" replace />} />

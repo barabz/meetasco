@@ -20,6 +20,7 @@ import StorageTab from './admin/StorageTab';
 import SettingsTab from './admin/SettingsTab';
 import FeedbackTab from './admin/FeedbackTab';
 import OverviewTab from './admin/OverviewTab';
+import Loader from '../components/Loader';
 
 type Tab = AdminTab;
 
@@ -128,7 +129,7 @@ export default function AdminPage() {
         </div>
 
         {loading && (tab === 'users' || tab === 'boards') ? (
-          <p className="admin-empty">Loading…</p>
+          <Loader label="Loading" />
         ) : (
           <>
             {tab === 'overview' && <OverviewTab canEdit={canEdit} boardsAtLimit={boardsAtLimit} onGrantPro={grantUnlimitedToOwner} />}

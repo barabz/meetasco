@@ -9,6 +9,7 @@ import type { User } from '../../types';
 import {
   type AdminBoard, type AdminUser, type TabProps, QuotaBar, errMsg, initials, downloadExport, Toggle,
 } from './shared';
+import Loader from '../../components/Loader';
 
 interface Props extends TabProps {
   boards: AdminBoard[];
@@ -33,7 +34,7 @@ function MembersPanel({ board, users, canEdit, notify, reload }: {
     setMembers(data);
   };
   useEffect(() => { load(); }, [board.id]);  // eslint-disable-line react-hooks/exhaustive-deps
-  if (members === null) return <span className="admin-muted">Loading members…</span>;
+  if (members === null) return <Loader size="sm" label="Loading members" />;
 
   const run = async (fn: () => Promise<unknown>, msg: string) => {
     try { await fn(); await Promise.all([load(), reload()]); notify(msg); }

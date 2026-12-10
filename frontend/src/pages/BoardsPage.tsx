@@ -4,6 +4,7 @@ import { Plus, X } from 'lucide-react';
 import api from '../api/client';
 import type { BoardSummary } from '../types';
 import Header from '../components/Header';
+import Loader from '../components/Loader';
 
 const COLORS = ['#D97757', '#C46644', '#7B8C60', '#5A90A8', '#B85040', '#CBCADB'];
 
@@ -20,7 +21,7 @@ export default function BoardsPage() {
   }, []);
 
   const handleCreate = async () => {
-    if (!form.title.trim()) return;
+    if (!form.title.trim() || creating) return;
     setCreating(true);
     try {
       const { data } = await api.post('/api/boards', form);
@@ -112,7 +113,7 @@ export default function BoardsPage() {
         </div>
 
         {loading && (
-          <div className="loading-state">Loading boards…</div>
+          <Loader size="lg" label="Loading boards" className="loading-state" />
         )}
         {!loading && boards.length === 0 && (
           <div className="empty-state">

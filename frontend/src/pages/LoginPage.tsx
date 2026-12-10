@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Eye, EyeOff, Loader2, Moon, Sun, ArrowRight, CalendarDays, Users, ShieldCheck, Check, X } from 'lucide-react';
 import GoogleButton from '../components/GoogleButton';
+import { passwordRules } from '../utils/password';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import api from '../api/client';
@@ -10,18 +11,6 @@ import Logo from '../components/Logo';
 
 const USERNAME_RE = /^[A-Za-z0-9._-]{3,30}$/;
 const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/;
-
-/** The same rules the server enforces (backend/auth.py password_problems). */
-function passwordRules(pw: string, username: string, minLen: number) {
-  return [
-    { key: 'len', label: `At least ${minLen} characters`, ok: pw.length >= minLen },
-    { key: 'lower', label: 'A lowercase letter', ok: /[a-z]/.test(pw) },
-    { key: 'upper', label: 'An uppercase letter', ok: /[A-Z]/.test(pw) },
-    { key: 'num', label: 'A number', ok: /\d/.test(pw) },
-    { key: 'sym', label: 'A symbol (! @ # $ % …)', ok: /[^A-Za-z0-9\s]/.test(pw) },
-    { key: 'user', label: 'Doesn’t contain your username', ok: !(username.length >= 3 && pw.toLowerCase().includes(username.toLowerCase())) },
-  ];
-}
 
 function BoardPreview() {
   return (
@@ -69,7 +58,8 @@ export default function LoginPage() {
     username: '',
     password: '',
     email: '',
-    full_name: '',
+    first_name: '',
+    last_name: '',
     confirm_password: '',
   });
 
@@ -92,7 +82,8 @@ export default function LoginPage() {
   const pwOk = rules.every((r) => r.ok);
   const strength = rules.filter((r) => r.ok).length;
   const fieldErrors: Record<string, string> = isLogin ? {} : {
-    full_name: !form.full_name.trim() ? 'Enter your full name.' : '',
+    first_name: !form.first_name.trim() ? 'Enter your first name.' : form.first_name.trim().length > 50 ? 'Keep it under 50 characters.' : '',
+    last_name: !form.last_name.trim() ? 'Enter your last name.' : form.last_name.trim().length > 50 ? 'Keep it under 50 characters.' : '',
     email: !EMAIL_RE.test(form.email.trim()) ? 'Enter a valid email, like you@company.com.' : '',
     username: !USERNAME_RE.test(form.username.trim()) ? '3–30 characters: letters, numbers, dots, dashes or underscores.' : '',
     password: !pwOk ? 'Your password doesn’t meet all the rules yet.' : '',
@@ -111,7 +102,7 @@ export default function LoginPage() {
     if (!isLogin) {
       const bad = Object.keys(fieldErrors).filter((k) => fieldErrors[k]);
       if (bad.length) {
-        setTouched({ full_name: true, email: true, username: true, password: true, confirm_password: true });
+        setTouched({ first_name: true, last_name: true, email: true, username: true, password: true, confirm_password: true });
         setError('Please fix the highlighted fields.');
         document.getElementById(`${uid}-${bad[0]}`)?.focus();
         return;
@@ -122,7 +113,11 @@ export default function LoginPage() {
       const endpoint = isLogin ? '/api/auth/login' : '/api/auth/register';
       const body = isLogin
         ? { username: form.username.trim(), password: form.password }
-        : { ...form, username: form.username.trim(), email: form.email.trim(), full_name: form.full_name.trim() };
+        : {
+            username: form.username.trim(), email: form.email.trim(), password: form.password, confirm_password: form.confirm_password,
+            first_name: form.first_name.trim(), last_name: form.last_name.trim(),
+            full_name: `${form.first_name.trim()} ${form.last_name.trim()}`,
+          };
       const { data } = await api.post(endpoint, body);
       login(data.access_token, data.user);
       navigate('/');
@@ -200,10 +195,17 @@ export default function LoginPage() {
           <form onSubmit={handleSubmit} className="login-form" noValidate>
             {!isLogin && (
               <>
-                <div className="login-field">
-                  <label htmlFor={`${uid}-full_name`}>Full name</label>
-                  <input {...field('full_name')} placeholder="Jane Doe" autoComplete="name" />
-                  {fieldErr('full_name')}
+                <div className="login-name-row">
+                  <div className="login-field">
+                    <label htmlFor={`${uid}-first_name`}>First name</label>
+                    <input {...field('first_name')} placeholder="Jane" autoComplete="given-name" maxLength={50} />
+                    {fieldErr('first_name')}
+                  </div>
+                  <div className="login-field">
+                    <label htmlFor={`${uid}-last_name`}>Last name</label>
+                    <input {...field('last_name')} placeholder="Doe" autoComplete="family-name" maxLength={50} />
+                    {fieldErr('last_name')}
+                  </div>
                 </div>
                 <div className="login-field">
                   <label htmlFor={`${uid}-email`}>Email</label>
