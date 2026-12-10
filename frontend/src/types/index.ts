@@ -6,6 +6,7 @@ export interface User {
   avatar_color: string;
   is_admin?: boolean;
   unlimited_invites?: boolean;
+  pro_until?: string | null;
   is_active?: boolean;
   is_support?: boolean;
   collaborator_limit?: number | null;
@@ -161,6 +162,7 @@ export interface BoardPermission {
   can_assign_members: boolean;
   can_manage_labels: boolean;
   can_manage_members: boolean;
+  can_invite?: boolean;
 }
 
 export interface UserPerms {
@@ -172,4 +174,5 @@ export interface UserPerms {
   can_assign_members: boolean;
   can_manage_labels: boolean;
   can_manage_members: boolean;
+  can_invite: boolean;
 }

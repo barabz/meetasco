@@ -43,10 +43,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const login = (newToken: string, newUser: User) => {
     localStorage.removeItem(ADMIN_SESSION_KEY);
     setAdminSession(null);
+    sessionStorage.removeItem('meetasco_signed_out');
     store(newToken, newUser);
   };
 
   const logout = () => {
+    sessionStorage.setItem('meetasco_signed_out', '1');   // guards send you to the landing page, not /login
     localStorage.removeItem('taskboard_token');
     localStorage.removeItem('taskboard_user');
     localStorage.removeItem(ADMIN_SESSION_KEY);

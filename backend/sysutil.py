@@ -11,6 +11,7 @@ DEFAULTS: dict[str, Any] = {
     "default_collaborator_limit": DEFAULT_COLLABORATOR_LIMIT,
     "min_password_length": 6,
     "max_upload_mb": 10,
+    "pro_price_php": 199,          # Pro plan price per 30 days
     "announcement": "",
     "announcement_level": "info",   # info | warning
     "default_priorities": [

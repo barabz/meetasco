@@ -27,6 +27,7 @@ class UserOut(BaseModel):
     is_active: bool = True
     is_support: bool = False
     collaborator_limit: Optional[int] = None
+    pro_until: Optional[datetime] = None
     created_at: datetime
     model_config = {"from_attributes": True}
 
@@ -41,6 +42,7 @@ class Token(BaseModel):
 class BoardMemberOut(BaseModel):
     user: UserOut
     role: str
+    custom_role_id: Optional[int] = None
     joined_at: datetime
     model_config = {"from_attributes": True}
 
@@ -106,6 +108,8 @@ class AdminUserUpdate(BaseModel):
     unlimited_invites: Optional[bool] = None
     is_active: Optional[bool] = None
     collaborator_limit: Optional[int] = None   # send null to go back to the system default
+    pro_days: Optional[int] = None             # give (or extend) Pro by this many days
+    clear_pro: Optional[bool] = None           # remove Pro
 
 
 class AdminPasswordReset(BaseModel):
@@ -369,6 +373,7 @@ class BoardPermissionOut(BaseModel):
     can_assign_members: bool
     can_manage_labels: bool
     can_manage_members: bool
+    can_invite: bool = True
     model_config = {"from_attributes": True}
 
 
@@ -381,6 +386,7 @@ class BoardPermissionUpdate(BaseModel):
     can_assign_members: Optional[bool] = None
     can_manage_labels: Optional[bool] = None
     can_manage_members: Optional[bool] = None
+    can_invite: Optional[bool] = None
 
 
 # ── Reorder ───────────────────────────────────────────────────────────────────
@@ -425,3 +431,36 @@ class ArchivedCard(CardOut):
 class ArchiveOut(BaseModel):
     cards: List[ArchivedCard] = []
     lists: List[ListOut] = []
+
+
+# ── Board roles (owner-defined) ───────────────────────────────────────────────
+ROLE_PERMS = ["can_add_list", "can_delete_list", "can_add_card", "can_delete_card", "can_edit_card",
+              "can_assign_members", "can_manage_labels", "can_manage_members", "can_invite", "can_merge_cards"]
+
+
+class BoardRoleIn(BaseModel):
+    name: str
+    color: str = "#0F6E61"
+    description: str = ""
+    can_add_list: bool = False
+    can_delete_list: bool = False
+    can_add_card: bool = True
+    can_delete_card: bool = False
+    can_edit_card: bool = True
+    can_assign_members: bool = False
+    can_manage_labels: bool = False
+    can_manage_members: bool = False
+    can_invite: bool = True
+    can_merge_cards: bool = False
+
+
+class BoardRoleOut(BoardRoleIn):
+    id: int
+    board_id: int
+    position: int
+    member_count: int = 0
+    model_config = {"from_attributes": True}
+
+
+class MemberRoleAssign(BaseModel):
+    role_id: Optional[int] = None   # null = no custom role

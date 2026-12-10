@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Megaphone, Plus, Save, X } from 'lucide-react';
 import api from '../../api/client';
+import { SettingsStatus } from './InsightSections';
 import { type TabProps, Toggle, errMsg } from './shared';
 
 interface PriorityDef { name: string; color: string }
@@ -9,6 +10,7 @@ interface Settings {
   default_collaborator_limit: number;
   min_password_length: number;
   max_upload_mb: number;
+  pro_price_php: number;
   announcement: string;
   announcement_level: 'info' | 'warning';
   default_priorities: PriorityDef[];
@@ -51,6 +53,8 @@ export default function SettingsTab({ canEdit, notify }: TabProps) {
     set('default_priorities', form.default_priorities.map((p, j) => (j === i ? { ...p, ...patch } : p)));
 
   return (
+    <>
+    <SettingsStatus />
     <div className="adm-settings">
       <section className="adm-card">
         <h3>Access &amp; limits</h3>
@@ -61,11 +65,16 @@ export default function SettingsTab({ canEdit, notify }: TabProps) {
         <label className="adm-field">Default collaborator limit
           <input className="adm-input adm-input--sm" type="number" min={1} value={form.default_collaborator_limit} disabled={!canEdit}
             onChange={(e) => set('default_collaborator_limit', Number(e.target.value))} />
-          <small>One limit for invites and board members. Users with Unlimited invites ignore it.</small>
+          <small>Maximum collaborators per board on the Free plan. Invite links are always unlimited; Pro owners have no cap.</small>
         </label>
         <label className="adm-field">Minimum password length
           <input className="adm-input adm-input--sm" type="number" min={4} max={64} value={form.min_password_length} disabled={!canEdit}
             onChange={(e) => set('min_password_length', Number(e.target.value))} />
+        </label>
+        <label className="adm-field">Pro plan price (₱ per 30 days)
+          <input className="adm-input adm-input--sm" type="number" min={20} value={form.pro_price_php} disabled={!canEdit}
+            onChange={(e) => set('pro_price_php', Number(e.target.value))} />
+          <small>What owners pay through PayMongo for unlimited collaborators.</small>
         </label>
         <label className="adm-field">Max upload size (MB)
           <input className="adm-input adm-input--sm" type="number" min={1} max={500} value={form.max_upload_mb} disabled={!canEdit}
@@ -132,5 +141,6 @@ export default function SettingsTab({ canEdit, notify }: TabProps) {
         </div>
       )}
     </div>
+    </>
   );
 }

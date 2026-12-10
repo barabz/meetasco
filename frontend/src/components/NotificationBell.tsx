@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Bell, CheckCheck, AtSign, UserPlus, MessageSquare, Clock, AlertTriangle, Megaphone, Gauge, Crown } from 'lucide-react';
+import { Bell, CheckCheck, AtSign, UserPlus, MessageSquare, Clock, AlertTriangle, Megaphone, Gauge, Crown, GitMerge } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { formatDistanceToNow, parseISO } from 'date-fns';
 import type { AppNotification } from '../types';
@@ -13,6 +13,8 @@ const ICONS: Record<string, React.ReactNode> = {
   overdue: <AlertTriangle size={14} />,
   announcement: <Megaphone size={14} />,
   limit_request: <Gauge size={14} />,
+  duplicate_found: <GitMerge size={14} />,
+  duplicate_merged: <GitMerge size={14} />,
   limit_approved: <Gauge size={14} />,
   limit_denied: <Gauge size={14} />,
   ownership: <Crown size={14} />,
@@ -59,6 +61,7 @@ export default function NotificationBell() {
       api.post(`/api/notifications/${n.id}/read`).catch(() => undefined);
     }
     if (n.type === 'limit_request') { navigate('/admin', { state: { tab: 'requests' } }); return; }
+    if (n.type === 'duplicate_found' && n.board_id) { navigate(`/boards/${n.board_id}`, { state: { openTool: 'duplicates' } }); return; }
     if (n.board_id) navigate(`/boards/${n.board_id}`, { state: { openCardId: n.card_id } });
   };
 

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { Download, Search } from 'lucide-react';
 import { format, parseISO } from 'date-fns';
 import api from '../../api/client';
+import { AuditInsights } from './InsightSections';
 import { type TabProps, downloadExport } from './shared';
 
 interface LogItem {
@@ -63,6 +64,8 @@ export default function AuditTab({ notify }: TabProps) {
   const actions = source === 'system' ? SYSTEM_ACTIONS : BOARD_ACTIONS;
 
   return (
+    <>
+    <AuditInsights />
     <div className="admin-table-wrap">
       <div className="adm-toolbar adm-toolbar--wrap">
         <div className="adm-pills" role="group" aria-label="Log source">
@@ -109,5 +112,6 @@ export default function AuditTab({ notify }: TabProps) {
         </div>
       )}
     </div>
+    </>
   );
 }

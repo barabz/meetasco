@@ -4,6 +4,7 @@ import {
   ChevronDown, ChevronRight, Trash2, X, Infinity as InfinityIcon, ExternalLink, Archive, RotateCcw, Crown, Download, UserPlus,
 } from 'lucide-react';
 import api from '../../api/client';
+import { BoardsInsights } from './InsightSections';
 import type { User } from '../../types';
 import {
   type AdminBoard, type AdminUser, type TabProps, QuotaBar, errMsg, initials, downloadExport,
@@ -117,9 +118,11 @@ export default function BoardsTab({ boards, users, search, canEdit, notify, relo
   };
 
   const grantUnlimited = (b: AdminBoard) =>
-    act(() => api.patch(`/api/admin/users/${b.owner.id}`, { unlimited_invites: true }), `${b.owner.full_name} can now have unlimited collaborators`);
+    act(() => api.patch(`/api/admin/users/${b.owner.id}`, { pro_days: 30 }), `${b.owner.full_name} got 30 days of Pro (unlimited collaborators)`);
 
   return (
+    <>
+    <BoardsInsights />
     <div className="admin-table-wrap">
       <div className="adm-toolbar">
         <div className="adm-pills" role="group" aria-label="Filter boards">
@@ -164,7 +167,7 @@ export default function BoardsTab({ boards, users, search, canEdit, notify, relo
                   <td>
                     <div className="admin-actions">
                       {canEdit && isFull(b) && (
-                        <button className="btn-ghost btn-sm" onClick={() => grantUnlimited(b)}><InfinityIcon size={14} /> Unlimited</button>
+                        <button className="btn-ghost btn-sm" onClick={() => grantUnlimited(b)}><InfinityIcon size={14} /> Give Pro</button>
                       )}
                       {!b.is_archived && (
                         <button className="btn-ghost btn-sm" onClick={() => navigate(`/boards/${b.id}`)} title="Open this board as admin"><ExternalLink size={14} /> Open</button>
@@ -194,5 +197,6 @@ export default function BoardsTab({ boards, users, search, canEdit, notify, relo
       </table>
       {rows.length === 0 && <p className="admin-empty">No boards match.</p>}
     </div>
+    </>
   );
 }

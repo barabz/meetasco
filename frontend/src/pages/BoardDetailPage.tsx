@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX } from 'lucide-react';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge } from 'lucide-react';
 import type { Board, Card, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import api from '../api/client';
 import Layout from '../components/Layout';
@@ -12,6 +12,11 @@ import PriorityManager from '../components/PriorityManager';
 import ActivityFeed from '../components/ActivityFeed';
 import ArchivePanel from '../components/ArchivePanel';
 import MediaPanel from '../components/MediaPanel';
+import RolesPanel, { type BoardRole } from '../components/RolesPanel';
+import WorkloadPanel from '../components/WorkloadPanel';
+import DuplicatesPanel from '../components/DuplicatesPanel';
+import MergeModal from '../components/MergeModal';
+import { DuplicatesContext, type DuplicateFlag, type SimilarHit } from '../components/duplicates';
 import BoardToolbar, { emptyFilters, buildCardFilter, filtersActive } from '../components/BoardToolbar';
 import type { BoardFilters } from '../components/BoardToolbar';
 import { trackBoardView } from './HomePage';
@@ -33,6 +38,7 @@ type SortBy = 'manual' | 'due' | 'priority' | 'title' | 'newest';
 interface BoardMember {
   user: User;
   role: string;
+  custom_role_id?: number | null;
 }
 
 const FULL_PERMS: UserPerms = {
@@ -44,6 +50,7 @@ const FULL_PERMS: UserPerms = {
   can_assign_members: true,
   can_manage_labels: true,
   can_manage_members: true,
+  can_invite: true,
 };
 
 const AVATAR_COLORS = ['#D97757', '#5A90A8', '#7B8C60', '#B85040', '#C46644', '#8B7355'];
@@ -62,14 +69,12 @@ export default function BoardDetailPage() {
   const navigate = useNavigate();
   const location = useLocation();
   const [board, setBoard] = useState<Board | null>(null);
-  const [users, setUsers] = useState<User[]>([]);
   const [boardMembers, setBoardMembers] = useState<BoardMember[]>([]);
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<'kanban' | 'table'>(() => (localStorage.getItem('taskboard_view') === 'table' ? 'table' : 'kanban'));
   const [sortBy, setSortBy] = useState<SortBy>('manual');
   const [editingTitle, setEditingTitle] = useState(false);
   const [titleDraft, setTitleDraft] = useState('');
-  const [addingTask, setAddingTask] = useState(false);
   const changeView = (v: 'kanban' | 'table') => { setView(v); localStorage.setItem('taskboard_view', v); };
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
   const [invitePanelOpen, setInvitePanelOpen] = useState(false);
@@ -82,7 +87,16 @@ export default function BoardDetailPage() {
   const [permissions, setPermissions] = useState<BoardPermission[]>([]);
   const [myRole, setMyRole] = useState<string>('member');
   const [filters, setFilters] = useState<BoardFilters>(emptyFilters);
-  const [tool, setTool] = useState<'priorities' | 'activity' | 'archive' | 'media' | null>(null);
+  const [tool, setTool] = useState<'priorities' | 'activity' | 'archive' | 'media' | 'roles' | 'duplicates' | 'workload' | null>(
+    () => ((location.state as { openTool?: string } | null)?.openTool === 'duplicates' ? 'duplicates' : null));
+  const [dups, setDups] = useState<DuplicateFlag[]>([]);
+  const [dupCanMerge, setDupCanMerge] = useState(false);
+  const [mergeFlag, setMergeFlag] = useState<DuplicateFlag | null>(null);
+  const [similarToast, setSimilarToast] = useState<{ title: string; hit: SimilarHit } | null>(null);
+  const [roles, setRoles] = useState<BoardRole[]>([]);
+  const [listOpen, setListOpen] = useState(false);
+  const [listTitle, setListTitle] = useState('');
+  const [listBusy, setListBusy] = useState(false);
   const [activity, setActivity] = useState<Activity[]>([]);
   const [activityLoading, setActivityLoading] = useState(false);
   const toolsRef = useRef<HTMLDivElement>(null);
@@ -100,6 +114,15 @@ export default function BoardDetailPage() {
   const userPerms: UserPerms = (() => {
     if (!currentUser || currentUser.is_admin) return FULL_PERMS;
     if (myRole === 'owner' || myRole === 'admin') return FULL_PERMS;
+    const meMember = boardMembers.find((m) => m.user.id === currentUser.id);
+    const myCustom = meMember?.custom_role_id ? roles.find((r) => r.id === meMember.custom_role_id) : undefined;
+    if (myCustom) {
+      return {
+        can_add_list: myCustom.can_add_list, can_delete_list: myCustom.can_delete_list, can_add_card: myCustom.can_add_card,
+        can_delete_card: myCustom.can_delete_card, can_edit_card: myCustom.can_edit_card, can_assign_members: myCustom.can_assign_members,
+        can_manage_labels: myCustom.can_manage_labels, can_manage_members: myCustom.can_manage_members, can_invite: myCustom.can_invite,
+      };
+    }
     const perm = permissions.find(p => p.role === 'member');
     if (!perm) return FULL_PERMS;
     return {
@@ -111,22 +134,24 @@ export default function BoardDetailPage() {
       can_assign_members: perm.can_assign_members,
       can_manage_labels: perm.can_manage_labels,
       can_manage_members: perm.can_manage_members,
+      can_invite: perm.can_invite ?? true,
     };
   })();
 
   useEffect(() => {
     const openCardId = (location.state as { openCardId?: number } | null)?.openCardId ?? null;
-    if (openCardId) window.history.replaceState({}, '');
+    if (openCardId || (location.state as { openTool?: string } | null)?.openTool) window.history.replaceState({}, '');
 
     Promise.all([
       api.get(`/api/boards/${id}`),
-      api.get('/api/users'),
       api.get(`/api/boards/${id}/members`),
       api.get(`/api/boards/${id}/permissions`),
-    ]).then(([boardRes, usersRes, membersRes, permsRes]) => {
+      api.get<BoardRole[]>(`/api/boards/${id}/roles`).catch(() => ({ data: [] as BoardRole[] })),
+    ]).then(([boardRes, membersRes, permsRes, rolesRes]) => {
+      setRoles(rolesRes.data);
+      loadDuplicates();
       const b: Board = boardRes.data;
       setBoard(b);
-      setUsers(usersRes.data);
       setBoardMembers(membersRes.data);
       setLoading(false);
       trackBoardView(b.id, b.title, b.color);
@@ -271,6 +296,13 @@ export default function BoardDetailPage() {
       }
     });
 
+    if (msg.type === 'duplicates_changed') loadDuplicates();
+    if (msg.type === 'board_refresh') { reloadBoard(); loadDuplicates(); }
+
+    if (msg.type === 'roles_changed' || msg.type === 'member_updated') {
+      reloadRoles();
+    }
+
     if (msg.type === 'permissions_updated') {
       const d = msg.data as BoardPermission;
       setPermissions(prev => prev.map(p => p.role === d.role ? d : p));
@@ -360,12 +392,41 @@ export default function BoardDetailPage() {
     setTimeout(() => setCopiedToken(null), 2000);
   };
 
+  const loadDuplicates = async () => {
+    try {
+      const { data } = await api.get<{ can_merge: boolean; items: DuplicateFlag[] }>(`/api/boards/${id}/duplicates`);
+      setDups(data.items);
+      setDupCanMerge(data.can_merge);
+    } catch { /* not critical */ }
+  };
+
+  const reloadRoles = async () => {
+    const [r, m] = await Promise.all([api.get<BoardRole[]>(`/api/boards/${id}/roles`), api.get<BoardMember[]>(`/api/boards/${id}/members`)]);
+    setRoles(r.data);
+    setBoardMembers(m.data);
+    const me = m.data.find((x) => x.user.id === currentUser?.id);
+    if (me) setMyRole(me.role);
+  };
+
+  const createList = async () => {
+    const t = listTitle.trim();
+    if (!t || !board) return;
+    setListBusy(true);
+    try {
+      const { data } = await api.post(`/api/boards/${board.id}/lists`, { title: t });
+      setBoard((b) => (b ? { ...b, lists: [...b.lists.filter((l) => l.id !== data.id), { ...data, cards: [] }] } : b));
+      setListTitle('');
+      setListOpen(false);
+      requestAnimationFrame(() => { const el = document.querySelector('.kanban-board'); if (el) el.scrollTo({ left: el.scrollWidth, behavior: 'smooth' }); });
+    } finally { setListBusy(false); }
+  };
+
   const reloadBoard = async () => {
     const { data } = await api.get<Board>(`/api/boards/${id}`);
     setBoard(data);
   };
 
-  const openTool = async (t: 'priorities' | 'activity' | 'archive' | 'media') => {
+  const openTool = async (t: 'priorities' | 'activity' | 'archive' | 'media' | 'roles' | 'duplicates' | 'workload') => {
     const next = tool === t ? null : t;
     setTool(next);
     if (next === 'activity') {
@@ -416,7 +477,7 @@ export default function BoardDetailPage() {
   const cardFilter = buildCardFilter(filters, currentUser?.id);
   const taskTotal = board.lists.reduce((n, l) => n + l.cards.length, 0);
   const deadlines = board.lists.flatMap((l) => l.cards).filter((c) => c.deadline).map((c) => new Date(c.deadline!).getTime());
-  const fmtDay = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 'long', day: '2-digit', year: 'numeric' });
+  const fmtDay = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   const timeline = deadlines.length ? `${fmtDay(Math.min(...deadlines))} – ${fmtDay(Math.max(...deadlines))}` : '';
   const prioPos = (c: Card) => c.priority?.position ?? 999;
   const cardSort: ((a: Card, b: Card) => number) | undefined =
@@ -436,18 +497,19 @@ export default function BoardDetailPage() {
     } catch { /* keep old title */ }
   };
 
-  const addNewTask = async () => {
-    const first = [...board.lists].sort((a, b) => a.position - b.position)[0];
-    if (!first) return;
-    setAddingTask(true);
-    try {
-      const { data } = await api.post<Card>(`/api/lists/${first.id}/cards`, { title: 'New task' });
-      setBoard((b) => (b ? { ...b, lists: b.lists.map((l) => (l.id === first.id ? { ...l, cards: [...l.cards.filter((c) => c.id !== data.id), data] } : l)) } : b));
-      setSelectedCard(data);
-    } finally { setAddingTask(false); }
+
+  const flagged = new Map<number, DuplicateFlag[]>();
+  for (const f of dups) for (const cid of [f.card.id, f.similar.id]) flagged.set(cid, [...(flagged.get(cid) ?? []), f]);
+  const checkSimilar = (cardId: number, title: string) => {
+    api.get<SimilarHit[]>(`/api/cards/${cardId}/similar`).then(({ data }) => {
+      if (data.length) { setSimilarToast({ title, hit: data[0] }); window.setTimeout(() => setSimilarToast(null), 10000); }
+    }).catch(() => {});
   };
 
   return (
+    <DuplicatesContext.Provider value={{ flagged, checkSimilar, canMerge: dupCanMerge,
+      review: (f) => { setSelectedCard(null); setTool(null); setMergeFlag(f); },
+      openPanel: () => { setSelectedCard(null); setTool('duplicates'); } }}>
     <Layout collapseSidebar boardsPanel>
       <div className="board-page" style={{ '--board-color': board.color } as React.CSSProperties}>
         <div className="board-page-header">
@@ -462,7 +524,7 @@ export default function BoardDetailPage() {
                     onKeyDown={(e) => { if (e.key === 'Enter') saveTitle(); if (e.key === 'Escape') setEditingTitle(false); }}
                     aria-label="Board title" />
                 ) : (
-                  <h1 className="board-page-title">{board.title}</h1>
+                  <h1 className="board-page-title" title={board.description || board.title}>{board.title}</h1>
                 )}
                 {isOwner && !editingTitle && (
                   <button className="board-title-edit" onClick={() => { setTitleDraft(board.title); setEditingTitle(true); }} aria-label="Rename board" title="Rename board">
@@ -470,11 +532,10 @@ export default function BoardDetailPage() {
                   </button>
                 )}
               </div>
-              <p className="board-meta">
-                {timeline && <span><em>Timeline</em> {timeline}</span>}
-                <span><em>Owner</em> {board.owner?.full_name || board.owner?.username}</span>
-                <span><em>Tasks</em> {taskTotal}</span>
-                {board.description && <span className="board-meta-desc">{board.description}</span>}
+              <p className="board-meta" title={board.description || undefined}>
+                <span>{board.owner?.full_name || board.owner?.username}</span>
+                <span>{taskTotal} task{taskTotal === 1 ? '' : 's'}</span>
+                {timeline && <span>{timeline}</span>}
               </p>
             </div>
 
@@ -527,6 +588,7 @@ export default function BoardDetailPage() {
               )}
             </div>
 
+            <div className="board-tool-group" role="toolbar" aria-label="Board tools">
             {/* Invite panel */}
             <div className="board-header-action" ref={inviteRef}>
               <button
@@ -557,13 +619,20 @@ export default function BoardDetailPage() {
                       )}
                       {boardFull && (
                         <div className="collab-quota-note">
-                          <p>Limit reached. Invites and members share one limit; a system admin can raise it.</p>
+                          <p>{isOwner
+                            ? 'This board is full. New people can open your invite links but can’t join until you upgrade to Pro for unlimited collaborators.'
+                            : 'This board is full. Ask the board owner to upgrade to Pro so more people can join.'}</p>
                           {isOwner && (
-                            requestState === 'sent'
-                              ? <span className="collab-request-sent">Request sent. You'll be notified.</span>
-                              : <button className="btn-primary btn-sm" onClick={requestMoreRoom} disabled={requestState === 'sending'}>
-                                  {requestState === 'sending' ? 'Sending…' : 'Request more room'}
-                                </button>
+                            <div className="collab-quota-actions">
+                              <button className="btn-primary btn-sm" onClick={() => navigate('/billing', { state: { fromBoard: board.id } })}>
+                                <Sparkles size={13} /> Upgrade to Pro
+                              </button>
+                              {requestState === 'sent'
+                                ? <span className="collab-request-sent">Request sent</span>
+                                : <button className="btn-ghost btn-sm" onClick={requestMoreRoom} disabled={requestState === 'sending'}>
+                                    {requestState === 'sending' ? 'Sending…' : 'Ask an admin instead'}
+                                  </button>}
+                            </div>
                           )}
                         </div>
                       )}
@@ -610,8 +679,8 @@ export default function BoardDetailPage() {
                     <button
                       className="btn-primary btn-sm"
                       onClick={createInvite}
-                      disabled={boardFull || invites.some(inv => inv.is_active)}
-                      title={boardFull ? 'Collaborator limit reached' : invites.some(inv => inv.is_active) ? 'Revoke the existing link first' : undefined}
+                      disabled={!userPerms.can_invite}
+                      title={!userPerms.can_invite ? 'The board owner turned off inviting for members' : undefined}
                     >
                       <Plus size={14} /> New invite link
                     </button>
@@ -639,7 +708,7 @@ export default function BoardDetailPage() {
                 <div className={`board-panel tool-panel tool-panel--${tool}`}>
                   <div className="board-panel-header">
                     <span className="board-panel-title">
-                      {tool === 'priorities' ? 'Priorities' : tool === 'activity' ? 'Audit trail' : tool === 'media' ? 'Media & files' : 'Archived items'}
+                      {tool === 'priorities' ? 'Priorities' : tool === 'activity' ? 'Audit trail' : tool === 'media' ? 'Media & files' : tool === 'roles' ? 'Roles & people' : tool === 'duplicates' ? 'Possible duplicates' : tool === 'workload' ? 'Team workload' : 'Archived items'}
                     </span>
                     <button className="btn-ghost btn-icon" onClick={() => setTool(null)} aria-label="Close"><X size={14} /></button>
                   </div>
@@ -661,6 +730,19 @@ export default function BoardDetailPage() {
                         if (c) { setSelectedCard(c); setTool(null); }
                       }} />
                     )}
+                    {tool === 'duplicates' && (
+                      <DuplicatesPanel boardId={board.id} items={dups} canMerge={dupCanMerge} onChanged={loadDuplicates}
+                        onReview={(f) => { setMergeFlag(f); setTool(null); }} />
+                    )}
+                    {tool === 'workload' && (
+                      <WorkloadPanel boardId={board.id} refreshKey={board} onOpenCard={(cid) => {
+                        const c = board.lists.flatMap((l) => l.cards).find((x) => x.id === cid);
+                        if (c) { setSelectedCard(c); setTool(null); }
+                      }} />
+                    )}
+                    {tool === 'roles' && (
+                      <RolesPanel boardId={board.id} canManage={isOwner || !!currentUser?.is_admin} roles={roles} members={boardMembers} onChanged={reloadRoles} />
+                    )}
                     {tool === 'archive' && (
                       <ArchivePanel
                         boardId={board.id}
@@ -672,6 +754,28 @@ export default function BoardDetailPage() {
                   </div>
                 </div>
               )}
+            </div>
+
+            {/* Team workload */}
+            <div className="board-header-action">
+              <button className={`board-members-link${tool === 'workload' ? ' board-members-link--active' : ''}`} onClick={() => openTool('workload')} title="Team workload">
+                <Gauge size={16} /><span className="sr-only">Team workload</span>
+              </button>
+            </div>
+
+            {/* Possible duplicate cards */}
+            <div className="board-header-action">
+              <button className={`board-members-link${tool === 'duplicates' ? ' board-members-link--active' : ''}`} onClick={() => openTool('duplicates')} title="Possible duplicates">
+                <GitMerge size={16} /><span className="sr-only">Possible duplicates</span>
+                {dups.length > 0 && <b className="tool-badge">{dups.length}</b>}
+              </button>
+            </div>
+
+            {/* Roles: owner-defined roles + who has which */}
+            <div className="board-header-action">
+              <button className={`board-members-link${tool === 'roles' ? ' board-members-link--active' : ''}`} onClick={() => openTool('roles')} title="Roles & people">
+                <UserCog size={16} /><span className="sr-only">Roles &amp; people</span>
+              </button>
             </div>
 
             {/* Permissions panel */}
@@ -709,6 +813,7 @@ export default function BoardDetailPage() {
                 <ArchiveX size={16} /><span className="sr-only">Archive board</span>
               </button>
             )}
+            </div>
           </div>
           <div className="board-controls">
             <div className="view-tabs" role="tablist" aria-label="Board view">
@@ -737,14 +842,42 @@ export default function BoardDetailPage() {
                   </select>
                 </label>
               )}
-              {userPerms.can_add_card && board.lists.length > 0 && (
-                <button className="btn-primary add-task-btn" onClick={addNewTask} disabled={addingTask}>
-                  <Plus size={15} /> Add new task
-                </button>
+              {userPerms.can_add_list && (
+                <div className="add-list-wrap">
+                  <button className="btn-primary add-task-btn" onClick={() => setListOpen((v) => !v)} aria-expanded={listOpen}>
+                    <ListPlus size={15} /> Add new list
+                  </button>
+                  {listOpen && (
+                    <div className="add-list-pop" role="dialog" aria-label="New list">
+                      <input className="form-input" autoFocus maxLength={80} placeholder="List name, e.g. For QA" value={listTitle}
+                        onChange={(e) => setListTitle(e.target.value)}
+                        onKeyDown={(e) => { if (e.key === 'Enter') createList(); if (e.key === 'Escape') { setListOpen(false); setListTitle(''); } }} />
+                      <div className="add-list-pop-actions">
+                        <button className="btn-ghost btn-sm" onClick={() => { setListOpen(false); setListTitle(''); }}>Cancel</button>
+                        <button className="btn-primary btn-sm" onClick={createList} disabled={listBusy || !listTitle.trim()}><Plus size={13} /> Add list</button>
+                      </div>
+                    </div>
+                  )}
+                </div>
               )}
             </div>
           </div>
         </div>
+
+        {dups.length > 0 && (
+          <div className="dup-banner" role="status">
+            <span className="dup-banner-ic"><GitMerge size={15} /></span>
+            <span className="dup-banner-text">
+              <b>{dups.length} possible duplicate{dups.length === 1 ? '' : 's'}</b>
+              {' '}· cards marked <em>Duplicate?</em> look like another card on this board.
+              {!dupCanMerge && ' The board owner will decide whether to merge them.'}
+            </span>
+            {dupCanMerge && dups.length > 0 && (
+              <button className="btn-ghost btn-sm" onClick={() => setMergeFlag([...dups].sort((a, b) => b.score - a.score)[0])}>Merge the closest pair</button>
+            )}
+            <button className="btn-primary btn-sm" onClick={() => setTool('duplicates')}>{dupCanMerge ? 'Review duplicates' : 'See duplicates'}</button>
+          </div>
+        )}
 
         {view === 'kanban' ? (
           <KanbanBoard
@@ -755,6 +888,7 @@ export default function BoardDetailPage() {
             onCardClick={(card) => setSelectedCard(card)}
             onBoardChange={setBoard}
             userPerms={userPerms}
+            hideAddList
           />
         ) : (
           <BoardTable board={board} cardFilter={cardFilter} onCardClick={(card) => setSelectedCard(card)} />
@@ -765,7 +899,7 @@ export default function BoardDetailPage() {
         <CardModal
           card={selectedCard}
           lists={board.lists}
-          users={users}
+          users={boardMembers.map((m) => m.user)}
           boardLabels={board.labels}
           priorities={board.priorities ?? []}
           onPrioritiesChanged={(priorities) => setBoard((b) => b ? { ...b, priorities } : b)}
@@ -777,6 +911,22 @@ export default function BoardDetailPage() {
           onLabelsChanged={(labels) => setBoard((b) => b ? { ...b, labels } : b)}
         />
       )}
+      {mergeFlag && (
+        <MergeModal flag={mergeFlag} onClose={() => setMergeFlag(null)}
+          onMerged={() => { setMergeFlag(null); reloadBoard(); loadDuplicates(); }} />
+      )}
+      {similarToast && (
+        <div className="similar-toast" role="status">
+          <GitMerge size={16} />
+          <div>
+            <strong>This looks like an existing card</strong>
+            <span>“{similarToast.title}” is {similarToast.hit.score}% similar to “{similarToast.hit.card.title}” (#{similarToast.hit.card.id}). The board owner has been told so they can merge them if needed.</span>
+          </div>
+          <button className="btn-ghost btn-xs" onClick={() => { setSimilarToast(null); setTool('duplicates'); }}>View</button>
+          <button className="btn-ghost btn-icon" onClick={() => setSimilarToast(null)} aria-label="Dismiss"><X size={13} /></button>
+        </div>
+      )}
     </Layout>
+    </DuplicatesContext.Provider>
   );
 }

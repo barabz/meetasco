@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Trash2, Check, MessageSquare, Send, Pencil, Paperclip, Download, Plus, Search, Tag, Lock, Flag, Archive, Palette, History } from 'lucide-react';
+import { X, Trash2, Check, MessageSquare, Send, Pencil, Paperclip, Download, Plus, Search, Tag, Lock, Flag, Archive, Palette, History, GitMerge } from 'lucide-react';
 import type { Card, User, List, Label, Comment, Attachment, UserPerms, Priority, Activity } from '../types';
 import ChecklistSection from './ChecklistSection';
 import PriorityManager from './PriorityManager';
@@ -9,6 +9,7 @@ import DescriptionView from './DescriptionView';
 import DescEditor from './DescEditor';
 import RevisionModal from './RevisionModal';
 import type { DescItem } from '../utils/descChecklist';
+import { useDuplicates } from './duplicates';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/client';
 import { format, parseISO } from 'date-fns';
@@ -92,6 +93,8 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
   const [showCover, setShowCover] = useState(false);
   const [editingDesc, setEditingDesc] = useState(!card.description);
   const [revItem, setRevItem] = useState<DescItem | null>(null);
+  const dupCtx = useDuplicates();
+  const dupFlags = [...(dupCtx.flagged.get(card.id) ?? [])].sort((a, b) => b.score - a.score);
   const [rightTab, setRightTab] = useState<'comments' | 'activity'>('comments');
   const [activity, setActivity] = useState<Activity[]>([]);
   const priorityRef = useRef<HTMLDivElement>(null);
@@ -369,6 +372,21 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
 
           {/* ── LEFT: main content ── */}
           <div className="modal-main">
+            {dupFlags.length > 0 && (
+              <div className="card-dup-notice" role="note">
+                <GitMerge size={15} />
+                <div>
+                  <strong>This card may be a duplicate</strong>
+                  {dupFlags.map((f) => {
+                    const other = f.card.id === card.id ? f.similar : f.card;
+                    return <span key={f.id}>{f.score}% similar to <b>“{other.title}”</b> (#{other.id}, {other.list_title})</span>;
+                  })}
+                </div>
+                <button className="btn-primary btn-sm" onClick={() => (dupCtx.canMerge ? dupCtx.review(dupFlags[0]) : dupCtx.openPanel())}>
+                  {dupCtx.canMerge ? 'Compare & merge' : 'See duplicates'}
+                </button>
+              </div>
+            )}
 
             {/* ── Top functions row ── */}
             <div className="modal-top-bar">
@@ -473,7 +491,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
                 <span className="top-bar-label">Members</span>
                 <div className="member-avatars">
                   {memberIds.map((uid) => {
-                    const u = users.find((x) => x.id === uid);
+                    const u = users.find((x) => x.id === uid) ?? card.members.find((x) => x.id === uid);
                     if (!u) return null;
                     return (
                       <div
@@ -720,6 +738,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
                   item={revItem}
                   canEdit={canEditCard}
                   author={me?.full_name || me?.username || 'Someone'}
+                  cardTitle={title}
                   onSave={saveDesc}
                   onClose={() => setRevItem(null)}
                 />

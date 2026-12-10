@@ -47,8 +47,14 @@ const PERM_CARDS: PermCard[] = [
     getUpdate: (val) => ({ can_assign_members: val }),
   },
   {
+    label: 'Invite people',
+    desc: 'Allow members to create invite links for this board (links are unlimited)',
+    getValue: (p) => p.can_invite ?? true,
+    getUpdate: (val) => ({ can_invite: val }),
+  },
+  {
     label: 'Add or remove members',
-    desc: 'Allow members to invite people and remove them from the board',
+    desc: 'Allow members to add people directly and remove them from the board',
     getValue: (p) => p.can_manage_members,
     getUpdate: (val) => ({ can_manage_members: val }),
   },

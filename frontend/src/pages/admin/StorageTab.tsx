@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { Trash2 } from 'lucide-react';
 import api from '../../api/client';
+import { StorageInsights } from './InsightSections';
 import { type TabProps, errMsg, fmtBytes, timeAgo } from './shared';
 
 interface Storage {
@@ -41,11 +42,9 @@ export default function StorageTab({ canEdit, notify }: TabProps) {
   if (!data) return <p className="admin-empty">Loading…</p>;
 
   return (
+    <>
+    <StorageInsights />
     <div className="admin-section">
-      <div className="admin-stats">
-        <div className="admin-stat"><span>Total stored</span><strong>{fmtBytes(data.total_bytes)}</strong><small>{data.file_count} attachments</small></div>
-        <div className="admin-stat"><span>Upload limit</span><strong>{data.max_upload_mb} MB</strong><small>Per file (change in Settings)</small></div>
-      </div>
 
       <div className="adm-two-col">
         <section className="adm-chart"><header><h3>By board</h3></header>{data.by_board.length ? <Bars rows={data.by_board} labelKey="title" /> : <p className="admin-muted">No files yet.</p>}</section>
@@ -72,5 +71,6 @@ export default function StorageTab({ canEdit, notify }: TabProps) {
         {data.largest.length === 0 && <p className="admin-empty">No attachments have been uploaded.</p>}
       </div>
     </div>
+    </>
   );
 }

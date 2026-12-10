@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Link, useLocation } from 'react-router-dom';
-import { Home, Calendar, Users, ShieldCheck, Sun, Moon, LayoutGrid } from 'lucide-react';
+import { Home, Calendar, Users, Sun, Moon, LayoutGrid, Sparkles } from 'lucide-react';
+import api from '../api/client';
+import { ADMIN_TABS } from '../pages/admin/nav';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import Logo from './Logo';
@@ -14,9 +16,18 @@ export default function Sidebar() {
   const { theme, toggleTheme } = useTheme();
   const { pathname } = useLocation();
   const [boardsOpen, setBoardsOpen] = useState(false);
+  const [pending, setPending] = useState(0);
+  const isStaff = !!(user?.is_admin || user?.is_support);
   const hostRef = useRef<HTMLDivElement>(null);
 
   useEffect(() => { setBoardsOpen(false); }, [pathname]);
+  // pending limit requests badge for staff
+  useEffect(() => {
+    if (!isStaff) return;
+    let alive = true;
+    api.get<{ pending_requests?: number }>('/api/admin/stats').then((r) => { if (alive) setPending(r.data.pending_requests ?? 0); }).catch(() => {});
+    return () => { alive = false; };
+  }, [isStaff, pathname]);
   useEffect(() => {
     if (!boardsOpen) return;
     const onDown = (e: MouseEvent) => { if (!hostRef.current?.contains(e.target as Node)) setBoardsOpen(false); };
@@ -40,8 +51,20 @@ export default function Sidebar() {
           </button>
           <NavLink to="/calendar" className={link}><Calendar size={19} /><span className="rail-label">Calendar</span></NavLink>
           <NavLink to="/members" className={link}><Users size={19} /><span className="rail-label">Members</span></NavLink>
-          {(user?.is_admin || user?.is_support) && (
-            <NavLink to="/admin" className={link}><ShieldCheck size={19} /><span className="rail-label">Admin</span></NavLink>
+          <NavLink to="/billing" className={link}><Sparkles size={19} /><span className="rail-label">Plan &amp; billing</span></NavLink>
+          {isStaff && (
+            <div className="rail-group" role="group" aria-label="Admin">
+              <span className="rail-section"><span className="rail-label">Admin</span></span>
+              {ADMIN_TABS.map((t) => {
+                const active = pathname === `/admin/${t.key}` || (t.key === 'overview' && pathname === '/admin');
+                return (
+                  <Link key={t.key} to={`/admin/${t.key}`} className={`rail-link${active ? ' active' : ''}`} aria-current={active ? 'page' : undefined}>
+                    <t.icon size={18} /><span className="rail-label">{t.label}</span>
+                    {t.key === 'requests' && pending > 0 && <b className="rail-badge" aria-label={`${pending} pending`}>{pending}</b>}
+                  </Link>
+                );
+              })}
+            </div>
           )}
         </nav>
         <div className="rail-foot">

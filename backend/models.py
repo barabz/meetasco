@@ -31,6 +31,7 @@ class User(Base):
     collaborator_limit = Column(Integer, nullable=True)                  # custom cap (None = system default)
     token_version     = Column(Integer, nullable=False, default=0)       # bump to sign the user out everywhere
     last_login_at     = Column(DateTime(timezone=True), nullable=True)
+    pro_until         = Column(DateTime(timezone=True), nullable=True)       # paid plan: unlimited collaborators until this time
     created_at      = Column(DateTime(timezone=True), default=datetime.utcnow)
     boards          = relationship("Board", back_populates="owner")
     board_memberships = relationship("BoardMember", back_populates="user", cascade="all, delete-orphan")
@@ -67,6 +68,7 @@ class BoardMember(Base):
     board_id  = Column(BigInteger, ForeignKey("boards.id", ondelete="CASCADE"), primary_key=True)
     user_id   = Column(BigInteger, ForeignKey("users.id",  ondelete="CASCADE"), primary_key=True)
     role      = Column(String(20), nullable=False, default="member")
+    custom_role_id = Column(BigInteger, ForeignKey("board_roles.id", ondelete="SET NULL"), nullable=True)   # owner-defined role
     joined_at = Column(DateTime(timezone=True), default=datetime.utcnow)
     board     = relationship("Board", back_populates="members")
     user      = relationship("User",  back_populates="board_memberships")
@@ -174,6 +176,7 @@ class BoardPermission(Base):
     can_edit_card       = Column(Boolean, default=True,  nullable=False)
     can_assign_members  = Column(Boolean, default=False, nullable=False)
     can_manage_labels   = Column(Boolean, default=False, nullable=False)
+    can_invite          = Column(Boolean, default=True, nullable=False)
     can_manage_members  = Column(Boolean, default=False, nullable=False)
     board = relationship("Board", back_populates="permissions")
 
@@ -286,3 +289,61 @@ class LimitRequest(Base):
     created_at   = Column(DateTime(timezone=True), default=datetime.utcnow)
     user         = relationship("User", foreign_keys=[user_id], lazy="joined")
     board        = relationship("Board", lazy="joined")
+
+
+class Payment(Base):
+    """One checkout attempt for the Pro plan (PayMongo Checkout Session)."""
+    __tablename__ = "payments"
+    id           = Column(BigInteger, primary_key=True, index=True)
+    user_id      = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    provider     = Column(String(20), nullable=False, default="paymongo")
+    checkout_id  = Column(String(80), unique=True, index=True, nullable=True)
+    reference    = Column(String(60), unique=True, nullable=False)
+    plan         = Column(String(30), nullable=False, default="pro_monthly")
+    amount       = Column(Integer, nullable=False)               # centavos
+    currency     = Column(String(3), nullable=False, default="PHP")
+    status       = Column(String(20), nullable=False, default="pending")   # pending | paid | expired | failed
+    method       = Column(String(30), nullable=True)             # card, gcash, paymaya …
+    period_start = Column(DateTime(timezone=True), nullable=True)
+    period_end   = Column(DateTime(timezone=True), nullable=True)
+    paid_at      = Column(DateTime(timezone=True), nullable=True)
+    created_at   = Column(DateTime(timezone=True), default=datetime.utcnow)
+    user         = relationship("User")
+
+
+class BoardRole(Base):
+    """Owner-defined role on a board (e.g. "QA", "Designer") with its own permission set."""
+    __tablename__ = "board_roles"
+    id                 = Column(BigInteger, primary_key=True, index=True)
+    board_id           = Column(BigInteger, ForeignKey("boards.id", ondelete="CASCADE"), nullable=False, index=True)
+    name               = Column(String(40), nullable=False)
+    color              = Column(String(20), nullable=False, default="#0F6E61")
+    description        = Column(String(200), nullable=False, default="")
+    position           = Column(Integer, nullable=False, default=0)
+    can_add_list       = Column(Boolean, nullable=False, default=False)
+    can_delete_list    = Column(Boolean, nullable=False, default=False)
+    can_add_card       = Column(Boolean, nullable=False, default=True)
+    can_delete_card    = Column(Boolean, nullable=False, default=False)
+    can_edit_card      = Column(Boolean, nullable=False, default=True)
+    can_assign_members = Column(Boolean, nullable=False, default=False)
+    can_manage_labels  = Column(Boolean, nullable=False, default=False)
+    can_manage_members = Column(Boolean, nullable=False, default=False)
+    can_invite         = Column(Boolean, nullable=False, default=True)
+    can_merge_cards    = Column(Boolean, nullable=False, default=False)   # sees duplicate alerts, can merge/dismiss
+    created_at         = Column(DateTime(timezone=True), default=datetime.utcnow)
+
+
+class DuplicateFlag(Base):
+    """A newly created/edited card that looks like an existing one on the same board."""
+    __tablename__ = "duplicate_flags"
+    id          = Column(BigInteger, primary_key=True, index=True)
+    board_id    = Column(BigInteger, ForeignKey("boards.id", ondelete="CASCADE"), nullable=False, index=True)
+    card_id     = Column(BigInteger, ForeignKey("cards.id", ondelete="CASCADE"), nullable=False, index=True)     # the newer card
+    similar_id  = Column(BigInteger, ForeignKey("cards.id", ondelete="CASCADE"), nullable=False, index=True)     # the existing card
+    score       = Column(Integer, nullable=False)          # 0-100
+    reasons     = Column(Text, default="")                  # shared words etc.
+    status      = Column(String(12), nullable=False, default="pending", index=True)   # pending | merged | dismissed
+    created_by  = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    resolved_by = Column(BigInteger, ForeignKey("users.id", ondelete="SET NULL"), nullable=True)
+    resolved_at = Column(DateTime(timezone=True), nullable=True)
+    created_at  = Column(DateTime(timezone=True), default=datetime.utcnow)

@@ -13,12 +13,14 @@ interface Props {
   cardFilter?: (card: Card) => boolean;
   cardSort?: (a: Card, b: Card) => number;
   filtersActive?: boolean;
+  /** the page header owns "Add new list" */
+  hideAddList?: boolean;
 }
 
 const EDGE = 70;        // px from a scroll edge where auto-scroll starts
 const MAX_SPEED = 18;   // px per frame
 
-export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, cardSort, filtersActive }: Props) {
+export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, cardSort, filtersActive, hideAddList }: Props) {
   const canAddList = userPerms?.can_add_list ?? true;
   const canEditCard = userPerms?.can_edit_card ?? true;
   const [addingList, setAddingList] = useState(false);
@@ -315,8 +317,33 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
     onCardClick(card);
   };
 
+  // Wheel = vertical only (the list under the pointer). Shift + wheel = sideways across lists.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey) return;                                    // pinch / browser zoom
+      const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? el.clientWidth : 1;
+      if (e.shiftKey) {
+        e.preventDefault();
+        el.scrollLeft += (e.deltaY || e.deltaX) * unit;
+        return;
+      }
+      if (e.deltaX === 0) return;                               // plain wheel: let the list scroll natively
+      // a diagonal/trackpad gesture: keep only the vertical part
+      e.preventDefault();
+      const list = (e.target as HTMLElement).closest('.column-cards') as HTMLElement | null;
+      if (list) list.scrollTop += e.deltaY * unit;
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, []);
+
   return (
-    <div className="kanban-board" ref={containerRef}>
+    <div
+      className="kanban-board"
+      ref={containerRef}
+    >
       {sortedLists.map((list) => (
         <KanbanColumn
           key={list.id}
@@ -340,7 +367,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
         />
       ))}
 
-      {canAddList && (
+      {canAddList && !hideAddList && (
         addingList ? (
           <div className="add-list-form">
             <input
