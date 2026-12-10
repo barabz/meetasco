@@ -15,6 +15,38 @@ ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days for local testing
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="/api/auth/login")
 
 
+PASSWORD_MIN = 12
+
+
+def password_problems(password: str, username: str = "", min_len: int = PASSWORD_MIN) -> list:
+    """Everything wrong with a new password, as plain sentences (empty list = OK)."""
+    pw = password or ""
+    need = max(PASSWORD_MIN, int(min_len or 0))
+    out = []
+    if len(pw) < need:
+        out.append(f"at least {need} characters")
+    if not any(c.islower() for c in pw):
+        out.append("a lowercase letter")
+    if not any(c.isupper() for c in pw):
+        out.append("an uppercase letter")
+    if not any(c.isdigit() for c in pw):
+        out.append("a number")
+    if not any(not c.isalnum() and not c.isspace() for c in pw):
+        out.append("a symbol (like ! @ # $ %)")
+    if pw != pw.strip():
+        out.append("no spaces at the start or end")
+    if username and len(username) >= 3 and username.lower() in pw.lower():
+        out.append("not your username")
+    return out
+
+
+def check_password(password: str, username: str = "", min_len: int = PASSWORD_MIN) -> None:
+    """Raise a 400 explaining what the password still needs."""
+    probs = password_problems(password, username, min_len)
+    if probs:
+        raise HTTPException(status_code=400, detail="Password needs " + ", ".join(probs[:-1]) + (" and " if len(probs) > 1 else "") + probs[-1] + ".")
+
+
 def _pw_bytes(password: str) -> bytes:
     # bcrypt only uses the first 72 bytes (older passlib cut them off silently; bcrypt 5 would raise)
     return (password or "").encode("utf-8")[:72]

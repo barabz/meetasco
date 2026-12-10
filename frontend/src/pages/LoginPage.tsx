@@ -1,17 +1,27 @@
-import { useId, useState, type FormEvent } from 'react';
+import { useEffect, useId, useState, type FormEvent } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Eye, EyeOff, Loader2, Moon, Sun, ArrowRight, CalendarDays, Users, ShieldCheck } from 'lucide-react';
+import { Eye, EyeOff, Loader2, Moon, Sun, ArrowRight, CalendarDays, Users, ShieldCheck, Check, X } from 'lucide-react';
+import GoogleButton from '../components/GoogleButton';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import api from '../api/client';
 import Logo from '../components/Logo';
 
-const DEMO_ACCOUNTS = [
-  { username: 'admin',    password: 'admin123',    role: 'Board owner' },
-  { username: 'john',     password: 'john123',     role: 'Member' },
-  { username: 'jane',     password: 'jane123',     role: 'Member' },
-  { username: 'sysadmin', password: 'sysadmin123', role: 'System admin' },
-];
+
+const USERNAME_RE = /^[A-Za-z0-9._-]{3,30}$/;
+const EMAIL_RE = /^[^@\s]+@[^@\s]+\.[^@\s]{2,}$/;
+
+/** The same rules the server enforces (backend/auth.py password_problems). */
+function passwordRules(pw: string, username: string, minLen: number) {
+  return [
+    { key: 'len', label: `At least ${minLen} characters`, ok: pw.length >= minLen },
+    { key: 'lower', label: 'A lowercase letter', ok: /[a-z]/.test(pw) },
+    { key: 'upper', label: 'An uppercase letter', ok: /[A-Z]/.test(pw) },
+    { key: 'num', label: 'A number', ok: /\d/.test(pw) },
+    { key: 'sym', label: 'A symbol (! @ # $ % …)', ok: /[^A-Za-z0-9\s]/.test(pw) },
+    { key: 'user', label: 'Doesn’t contain your username', ok: !(username.length >= 3 && pw.toLowerCase().includes(username.toLowerCase())) },
+  ];
+}
 
 function BoardPreview() {
   return (
@@ -45,12 +55,22 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [showPassword, setShowPassword] = useState(false);
+  const [touched, setTouched] = useState<Record<string, boolean>>({});
+  const [minLen, setMinLen] = useState(12);
+  const [googleClientId, setGoogleClientId] = useState<string | null>(null);
+  useEffect(() => {
+    api.get('/api/public/settings').then(({ data }) => {
+      setMinLen(Math.max(12, Number(data.min_password_length) || 12));
+      setGoogleClientId(data.google_client_id || null);
+    }).catch(() => {});
+  }, []);
 
   const [form, setForm] = useState({
     username: '',
     password: '',
     email: '',
     full_name: '',
+    confirm_password: '',
   });
 
   const isLogin = mode === 'login';
@@ -65,15 +85,45 @@ export default function LoginPage() {
     setMode(next);
     setError('');
     setShowPassword(false);
+    setTouched({});
   };
+
+  const rules = passwordRules(form.password, form.username, minLen);
+  const pwOk = rules.every((r) => r.ok);
+  const strength = rules.filter((r) => r.ok).length;
+  const fieldErrors: Record<string, string> = isLogin ? {} : {
+    full_name: !form.full_name.trim() ? 'Enter your full name.' : '',
+    email: !EMAIL_RE.test(form.email.trim()) ? 'Enter a valid email, like you@company.com.' : '',
+    username: !USERNAME_RE.test(form.username.trim()) ? '3–30 characters: letters, numbers, dots, dashes or underscores.' : '',
+    password: !pwOk ? 'Your password doesn’t meet all the rules yet.' : '',
+    confirm_password: !form.confirm_password ? 'Type your password again.' : form.confirm_password !== form.password ? 'The passwords don’t match.' : '',
+  };
+  const showErr = (name: string) => (touched[name] ? fieldErrors[name] : '');
+  const blur = (name: string) => () => setTouched((t) => ({ ...t, [name]: true }));
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
     setError('');
+    if (isLogin && (!form.username.trim() || !form.password)) {
+      setError('Enter your username and password.');
+      return;
+    }
+    if (!isLogin) {
+      const bad = Object.keys(fieldErrors).filter((k) => fieldErrors[k]);
+      if (bad.length) {
+        setTouched({ full_name: true, email: true, username: true, password: true, confirm_password: true });
+        setError('Please fix the highlighted fields.');
+        document.getElementById(`${uid}-${bad[0]}`)?.focus();
+        return;
+      }
+    }
     setLoading(true);
     try {
       const endpoint = isLogin ? '/api/auth/login' : '/api/auth/register';
-      const { data } = await api.post(endpoint, form);
+      const body = isLogin
+        ? { username: form.username.trim(), password: form.password }
+        : { ...form, username: form.username.trim(), email: form.email.trim(), full_name: form.full_name.trim() };
+      const { data } = await api.post(endpoint, body);
       login(data.access_token, data.user);
       navigate('/');
     } catch (err: any) {
@@ -98,10 +148,12 @@ export default function LoginPage() {
     name,
     value: form[name as keyof typeof form],
     onChange: handleChange,
+    onBlur: blur(name),
     required: true,
-    'aria-invalid': error ? true : undefined,
-    'aria-describedby': error ? errorId : undefined,
+    'aria-invalid': showErr(name) || (isLogin && error) ? true : undefined,
+    'aria-describedby': showErr(name) ? `${uid}-${name}-err` : error ? errorId : undefined,
   });
+  const fieldErr = (name: string) => showErr(name) ? <p id={`${uid}-${name}-err`} className="login-field-err">{showErr(name)}</p> : null;
 
   return (
     <div className="login">
@@ -145,16 +197,18 @@ export default function LoginPage() {
             {isLogin ? 'Sign in to pick up where you left off.' : 'Set up your workspace in a minute.'}
           </p>
 
-          <form onSubmit={handleSubmit} className="login-form">
+          <form onSubmit={handleSubmit} className="login-form" noValidate>
             {!isLogin && (
               <>
                 <div className="login-field">
                   <label htmlFor={`${uid}-full_name`}>Full name</label>
                   <input {...field('full_name')} placeholder="Jane Doe" autoComplete="name" />
+                  {fieldErr('full_name')}
                 </div>
                 <div className="login-field">
                   <label htmlFor={`${uid}-email`}>Email</label>
                   <input {...field('email')} type="email" placeholder="you@company.com" autoComplete="email" />
+                  {fieldErr('email')}
                 </div>
               </>
             )}
@@ -169,6 +223,7 @@ export default function LoginPage() {
                 spellCheck={false}
                 autoFocus
               />
+              {fieldErr('username')}
             </div>
 
             <div className="login-field">
@@ -190,7 +245,37 @@ export default function LoginPage() {
                   {showPassword ? <EyeOff size={16} /> : <Eye size={16} />}
                 </button>
               </div>
+              {!isLogin && (form.password || touched.password) && (
+                <div className="login-pw-help" id={`${uid}-pw-rules`}>
+                  <div className={`login-strength login-strength--${strength <= 3 ? 'weak' : strength <= 5 ? 'ok' : 'strong'}`} aria-hidden="true">
+                    {rules.map((r, i) => <i key={r.key} className={i < strength ? 'on' : ''} />)}
+                  </div>
+                  <ul className="login-rules" aria-label="Password rules">
+                    {rules.map((r) => (
+                      <li key={r.key} className={r.ok ? 'ok' : ''}>
+                        {r.ok ? <Check size={13} aria-hidden="true" /> : <X size={13} aria-hidden="true" />}
+                        {r.label}<span className="sr-only">{r.ok ? ' (done)' : ' (missing)'}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
             </div>
+
+            {!isLogin && (
+              <div className="login-field">
+                <label htmlFor={`${uid}-confirm_password`}>Confirm password</label>
+                <input
+                  {...field('confirm_password')}
+                  type={showPassword ? 'text' : 'password'}
+                  placeholder="Type it again"
+                  autoComplete="new-password"
+                />
+                {form.confirm_password && form.confirm_password === form.password && !showErr('confirm_password')
+                  ? <p className="login-field-ok"><Check size={13} /> Passwords match</p>
+                  : fieldErr('confirm_password')}
+              </div>
+            )}
 
             <div id={errorId} role="alert" className={`login-error${error ? ' login-error--show' : ''}`}>
               {error}
@@ -205,6 +290,15 @@ export default function LoginPage() {
             </button>
           </form>
 
+          {googleClientId && (
+            <>
+              <div className="login-or"><span>or</span></div>
+              <GoogleButton clientId={googleClientId} mode={mode}
+                onSuccess={(data) => { login(data.access_token, data.user); navigate('/'); }}
+                onError={(m) => setError(m)} />
+            </>
+          )}
+
           <p className="login-switch">
             {isLogin ? "New to meetasco?" : 'Already have an account?'}{' '}
             <button type="button" className="login-link" onClick={() => switchMode(isLogin ? 'register' : 'login')}>
@@ -212,25 +306,6 @@ export default function LoginPage() {
             </button>
           </p>
 
-          {isLogin && (
-            <section className="login-demo" aria-labelledby={`${uid}-demo`}>
-              <h2 id={`${uid}-demo`}>Demo accounts</h2>
-              <div className="login-demo-list">
-                {DEMO_ACCOUNTS.map((a) => (
-                  <button
-                    key={a.username}
-                    type="button"
-                    className="login-demo-btn"
-                    onClick={() => { setForm((f) => ({ ...f, username: a.username, password: a.password })); setError(''); }}
-                  >
-                    <strong>{a.username}</strong>
-                    <span>{a.role}</span>
-                  </button>
-                ))}
-              </div>
-              <p className="login-demo-note">Tap one to fill the form, then sign in.</p>
-            </section>
-          )}
         </div>
       </main>
     </div>

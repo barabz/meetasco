@@ -10,6 +10,7 @@ class UserCreate(BaseModel):
     email: str
     full_name: str
     password: str
+    confirm_password: Optional[str] = None
 
 
 class UserLogin(BaseModel):

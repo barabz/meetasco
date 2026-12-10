@@ -3,6 +3,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
 from sqlalchemy import func
+from pydantic import BaseModel
 import json as _json
 from typing import List, Optional
 from jose import JWTError, jwt
@@ -246,12 +247,22 @@ def register(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
     cfg = sysutil.get_settings(db)
     if not cfg["registration_open"]:
         raise HTTPException(403, "Registration is currently closed. Ask a system admin for access.")
-    if len(user_in.password) < int(cfg["min_password_length"]):
-        raise HTTPException(400, f"Password must be at least {cfg['min_password_length']} characters")
-    if db.query(models.User).filter(models.User.username == user_in.username).first():
-        raise HTTPException(400, "Username already taken")
-    if db.query(models.User).filter(models.User.email == user_in.email).first():
-        raise HTTPException(400, "Email already registered")
+    user_in.username = (user_in.username or "").strip()
+    user_in.email = (user_in.email or "").strip().lower()
+    user_in.full_name = " ".join((user_in.full_name or "").split())
+    if not user_in.full_name or len(user_in.full_name) > 100:
+        raise HTTPException(400, "Enter your full name (up to 100 characters).")
+    if not re.fullmatch(r"[A-Za-z0-9._-]{3,30}", user_in.username):
+        raise HTTPException(400, "Username must be 3–30 characters: letters, numbers, dots, dashes or underscores.")
+    if not re.fullmatch(r"[^@\s]+@[^@\s]+\.[^@\s]{2,}", user_in.email) or len(user_in.email) > 100:
+        raise HTTPException(400, "Enter a valid email address.")
+    if user_in.confirm_password is not None and user_in.confirm_password != user_in.password:
+        raise HTTPException(400, "The two passwords don’t match.")
+    auth.check_password(user_in.password, user_in.username, int(cfg["min_password_length"]))
+    if db.query(models.User).filter(func.lower(models.User.username) == user_in.username.lower()).first():
+        raise HTTPException(400, "That username is taken. Try another one.")
+    if db.query(models.User).filter(func.lower(models.User.email) == user_in.email).first():
+        raise HTTPException(400, "An account with that email already exists. Sign in instead.")
     colors = ["#7c3aed", "#2563eb", "#059669", "#d97706", "#dc2626", "#db2777"]
     color = colors[db.query(models.User).count() % len(colors)]
     user = models.User(
@@ -284,6 +295,75 @@ def login(creds: schemas.UserLogin, db: Session = Depends(get_db)):
     user.last_login_at = datetime.now(timezone.utc)
     sysutil.syslog(db, user, "login", "user", user.id, user.username)
     db.commit()
+    return {"access_token": auth.token_for(user), "token_type": "bearer", "user": user}
+
+
+class GoogleCredentialIn(BaseModel):
+    credential: str
+
+
+def _verify_google_token(token: str) -> dict:
+    """Check a Google ID token with Google and return its claims (no extra packages needed)."""
+    client_id = os.getenv("GOOGLE_CLIENT_ID")
+    if not client_id:
+        raise HTTPException(400, "Google sign-in isn’t set up on this server.")
+    from urllib import request as _rq, error as _er, parse as _pa
+    try:
+        with _rq.urlopen("https://oauth2.googleapis.com/tokeninfo?id_token=" + _pa.quote(token), timeout=10) as r:
+            claims = _json.loads(r.read().decode())
+    except _er.HTTPError:
+        raise HTTPException(401, "Google couldn’t confirm that sign-in. Please try again.")
+    except Exception:
+        raise HTTPException(503, "Couldn’t reach Google. Please try again in a moment.")
+    if claims.get("aud") != client_id or claims.get("iss") not in ("accounts.google.com", "https://accounts.google.com"):
+        raise HTTPException(401, "That Google sign-in wasn’t meant for this app.")
+    if int(claims.get("exp", 0)) < int(datetime.now(timezone.utc).timestamp()):
+        raise HTTPException(401, "That Google sign-in expired. Please try again.")
+    if str(claims.get("email_verified")).lower() != "true" or not claims.get("email"):
+        raise HTTPException(401, "Your Google email isn’t verified yet.")
+    return claims
+
+
+@app.post("/api/auth/google", response_model=schemas.Token)
+def google_sign_in(body: GoogleCredentialIn, db: Session = Depends(get_db)):
+    c = _verify_google_token(body.credential)
+    sub, email = str(c["sub"]), c["email"].strip().lower()
+    user = db.query(models.User).filter(models.User.google_sub == sub).first()
+    if not user:
+        user = db.query(models.User).filter(func.lower(models.User.email) == email).first()
+        if user:
+            user.google_sub = sub                     # same verified email: link the Google account
+            sysutil.syslog(db, user, "user.google_linked", "user", user.id, user.username)
+    if not user:
+        cfg = sysutil.get_settings(db)
+        if not cfg["registration_open"]:
+            raise HTTPException(403, "Registration is currently closed. Ask a system admin for access.")
+        base = re.sub(r"[^a-z0-9._-]", "", email.split("@")[0].lower())[:24] or "user"
+        if len(base) < 3:
+            base = (base + "user")[:24]
+        username, n = base, 1
+        while db.query(models.User).filter(func.lower(models.User.username) == username).first():
+            n += 1
+            username = f"{base}{n}"
+        colors = ["#7c3aed", "#2563eb", "#059669", "#d97706", "#dc2626", "#db2777"]
+        user = models.User(
+            username=username, email=email,
+            full_name=(c.get("name") or base)[:100],
+            hashed_password=auth.hash_password(secrets.token_urlsafe(32)),   # no usable password: signs in with Google
+            avatar_color=colors[db.query(models.User).count() % len(colors)],
+            google_sub=sub,
+        )
+        db.add(user)
+        db.flush()
+        sysutil.syslog(db, user, "user.registered", "user", user.id, user.username, "with Google")
+    if not user.is_active:
+        sysutil.syslog(db, user, "login.blocked", "user", user.id, user.username, "account suspended")
+        db.commit()
+        raise HTTPException(403, "This account has been suspended. Contact a system admin.")
+    user.last_login_at = datetime.now(timezone.utc)
+    sysutil.syslog(db, user, "login", "user", user.id, user.username, "Google")
+    db.commit()
+    db.refresh(user)
     return {"access_token": auth.token_for(user), "token_type": "bearer", "user": user}
 
 
@@ -1682,9 +1762,7 @@ def admin_update_user(user_id: int, body: schemas.AdminUserUpdate, db: Session =
 @app.post("/api/admin/users/{user_id}/reset-password", status_code=204)
 def admin_reset_password(user_id: int, body: schemas.AdminPasswordReset, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
     user = _user_or_404(user_id, db)
-    min_len = int(sysutil.get_settings(db)["min_password_length"])
-    if len(body.password) < min_len:
-        raise HTTPException(400, f"Password must be at least {min_len} characters")
+    auth.check_password(body.password, user.username, int(sysutil.get_settings(db)["min_password_length"]))
     user.hashed_password = auth.hash_password(body.password)
     user.token_version = (user.token_version or 0) + 1   # old sessions end
     sysutil.syslog(db, admin, "user.password_reset", "user", user.id, user.username)
@@ -2117,7 +2195,10 @@ class SettingsBody(BaseModel):
 @app.get("/api/public/settings")
 def public_settings(db: Session = Depends(get_db)):
     cfg = sysutil.get_settings(db)
-    return {k: cfg[k] for k in ("registration_open", "announcement", "announcement_level", "min_password_length")}
+    out = {k: cfg[k] for k in ("registration_open", "announcement", "announcement_level", "min_password_length")}
+    out["min_password_length"] = max(auth.PASSWORD_MIN, int(out["min_password_length"] or 0))
+    out["google_client_id"] = os.getenv("GOOGLE_CLIENT_ID") or None
+    return out
 
 
 @app.get("/api/admin/settings")
@@ -2902,6 +2983,124 @@ def _flag_out(f: models.DuplicateFlag, db: Session) -> dict:
             str(b.id): {"title": similarity.matched_words(b.title, shared), "description": similarity.matched_words(b.description or "", shared)},
         }
     return out
+
+
+# ── Feedback (bug reports & suggestions) ──────────────────────────────────────
+FEEDBACK_KINDS = ("bug", "suggestion", "other")
+FEEDBACK_STATUSES = ("new", "reviewing", "planned", "resolved", "closed")
+
+
+class FeedbackIn(BaseModel):
+    kind: str = "bug"
+    title: str
+    description: str
+    page_url: Optional[str] = None
+
+
+class FeedbackUpdate(BaseModel):
+    status: Optional[str] = None
+    admin_note: Optional[str] = None
+
+
+def _feedback_out(f: models.Feedback, admin: bool = False) -> dict:
+    out = {"id": f.id, "kind": f.kind, "title": f.title, "description": f.description, "status": f.status,
+           "admin_note": f.admin_note, "created_at": f.created_at, "updated_at": f.updated_at}
+    if admin:
+        u = f.user
+        out["page_url"] = f.page_url
+        out["user"] = {"id": u.id, "full_name": u.full_name, "username": u.username, "email": u.email,
+                       "avatar_color": u.avatar_color} if u else None
+    return out
+
+
+@app.post("/api/feedback/images")
+async def upload_feedback_image(file: UploadFile = File(...), current_user: models.User = Depends(auth.get_current_user)):
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    ctype = (file.content_type or "").lower()
+    if ext not in {".png", ".jpg", ".jpeg", ".gif", ".webp"} and not ctype.startswith("image/"):
+        raise HTTPException(400, "Only images can be added (PNG, JPG, GIF or WebP).")
+    if ext not in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}.get(ctype, ".png")
+    data = await file.read()
+    limit = 4 if os.getenv("VERCEL") else 8
+    if len(data) > limit * 1024 * 1024:
+        raise HTTPException(413, f"That image is too large (limit {limit} MB).")
+    name = f"fb_{current_user.id}_{uuid.uuid4().hex}{ext}"
+    storage.save(name, data, ctype or "image/png")
+    return {"url": f"/uploads/{name}"}
+
+
+@app.post("/api/feedback")
+def create_feedback(body: FeedbackIn, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    title = " ".join((body.title or "").split())
+    desc = (body.description or "").strip()
+    text_only = re.sub(r"!\[[^\]]*\]\([^)]*\)", "", desc)
+    text_only = re.sub(r"[\s*\-#>`_]+", " ", text_only).strip()
+    if body.kind not in FEEDBACK_KINDS:
+        raise HTTPException(400, "Pick bug, suggestion or other.")
+    if len(title) < 4:
+        raise HTTPException(400, "Give it a short title (at least 4 characters).")
+    if len(title) > 150:
+        raise HTTPException(400, "The title can be at most 150 characters.")
+    if len(text_only) < 10:
+        raise HTTPException(400, "Describe it in a few words (at least 10 characters).")
+    if len(desc) > 20000:
+        raise HTTPException(400, "The description is too long (20,000 characters max).")
+    fb = models.Feedback(user_id=current_user.id, kind=body.kind, title=title, description=desc,
+                         page_url=(body.page_url or "")[:300] or None)
+    db.add(fb)
+    db.flush()
+    sysutil.syslog(db, current_user, "feedback.created", "feedback", fb.id, title[:80], body.kind)
+    db.commit()
+    db.refresh(fb)
+    return _feedback_out(fb)
+
+
+@app.get("/api/feedback/mine")
+def my_feedback(db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    rows = (db.query(models.Feedback).filter(models.Feedback.user_id == current_user.id)
+            .order_by(models.Feedback.created_at.desc()).all())
+    return [_feedback_out(f) for f in rows]
+
+
+@app.get("/api/admin/feedback")
+def admin_feedback(status: Optional[str] = None, kind: Optional[str] = None, q: Optional[str] = None,
+                   db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
+    query = db.query(models.Feedback)
+    if status and status != "all":
+        query = query.filter(models.Feedback.status == status)
+    if kind and kind != "all":
+        query = query.filter(models.Feedback.kind == kind)
+    if q:
+        like = f"%{q.strip()}%"
+        query = query.filter((models.Feedback.title.ilike(like)) | (models.Feedback.description.ilike(like)))
+    rows = query.order_by(models.Feedback.created_at.desc()).limit(500).all()
+    counts = dict(db.query(models.Feedback.status, func.count(models.Feedback.id)).group_by(models.Feedback.status).all())
+    kinds = dict(db.query(models.Feedback.kind, func.count(models.Feedback.id)).group_by(models.Feedback.kind).all())
+    return {"items": [_feedback_out(f, admin=True) for f in rows],
+            "counts": {s: counts.get(s, 0) for s in FEEDBACK_STATUSES}, "kinds": {k: kinds.get(k, 0) for k in FEEDBACK_KINDS}}
+
+
+@app.patch("/api/admin/feedback/{feedback_id}")
+def admin_update_feedback(feedback_id: int, body: FeedbackUpdate, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    fb = db.query(models.Feedback).filter(models.Feedback.id == feedback_id).first()
+    if not fb:
+        raise HTTPException(404, "Feedback not found")
+    changes = body.model_dump(exclude_unset=True)
+    if "status" in changes:
+        if changes["status"] not in FEEDBACK_STATUSES:
+            raise HTTPException(400, "Unknown status")
+        if changes["status"] != fb.status and fb.user_id:
+            label = {"reviewing": "is being reviewed", "planned": "is planned", "resolved": "was resolved",
+                     "closed": "was closed", "new": "was reopened"}[changes["status"]]
+            _notify(db, [fb.user_id], admin, "feedback_update", f'Your feedback "{fb.title[:60]}" {label}', None, None)
+        fb.status = changes["status"]
+    if "admin_note" in changes:
+        fb.admin_note = (changes["admin_note"] or "").strip()[:2000] or None
+    sysutil.syslog(db, admin, "feedback.updated", "feedback", fb.id, fb.title[:80], fb.status)
+    db.commit()
+    db.refresh(fb)
+    return _feedback_out(fb, admin=True)
 
 
 # ── Change stamp (used instead of the live connection when deployed on Vercel) ─

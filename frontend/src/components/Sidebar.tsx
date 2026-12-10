@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, Link, useLocation } from 'react-router-dom';
-import { Home, Calendar, Users, Sun, Moon, LayoutGrid, Sparkles } from 'lucide-react';
+import { Home, Calendar, Users, Sun, Moon, LayoutGrid, Sparkles, MessageSquareHeart } from 'lucide-react';
 import api from '../api/client';
 import { ADMIN_TABS } from '../pages/admin/nav';
 import { useAuth } from '../context/AuthContext';
@@ -52,6 +52,7 @@ export default function Sidebar() {
           <NavLink to="/calendar" className={link}><Calendar size={19} /><span className="rail-label">Calendar</span></NavLink>
           <NavLink to="/members" className={link}><Users size={19} /><span className="rail-label">Members</span></NavLink>
           <NavLink to="/billing" className={link}><Sparkles size={19} /><span className="rail-label">Plan &amp; billing</span></NavLink>
+          <NavLink to="/feedback" className={link}><MessageSquareHeart size={19} /><span className="rail-label">Feedback</span></NavLink>
           {isStaff && (
             <div className="rail-group" role="group" aria-label="Admin">
               <span className="rail-section"><span className="rail-label">Admin</span></span>
