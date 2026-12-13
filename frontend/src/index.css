@@ -6446,3 +6446,55 @@ button.card-dup b { font-weight: 800; margin-left: 2px; }
 .board-zoom input[type=range]:focus-visible::-webkit-slider-thumb { box-shadow: 0 0 0 2px var(--surface), 0 0 0 5px var(--brand-soft); }
 .board-zoom-pct { min-width: 38px !important; font-size: 11.5px !important; color: var(--text-3) !important; border-radius: 6px !important; }
 .board-zoom-pct:hover { color: var(--text) !important; }
+
+/* ═══ Mobile board header: two compact rows ═══ */
+@media (max-width: 720px) {
+  .board-page-header { padding: 10px 12px 6px !important; gap: 8px !important; }
+  /* row 1: name + tool icons (swipe for more) */
+  .board-page-title-row { display: flex !important; flex-wrap: nowrap !important; align-items: center !important; gap: 8px !important; margin: 0 !important; }
+  .board-title-block { flex: 0 1 auto; min-width: 0; max-width: 42%; }
+  .board-title-line { gap: 6px !important; min-width: 0; }
+  .board-page-title { font-size: 16px !important; line-height: 1.2; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .board-title-edit, .board-meta, .board-member-avatars { display: none !important; }
+  .board-dot { width: 8px !important; height: 8px !important; flex-shrink: 0; }
+  .board-tool-group { order: 0 !important; flex: 1 1 auto; min-width: 0; margin: 0 !important; overflow-x: auto; flex-wrap: nowrap !important;
+    justify-content: flex-start !important; scrollbar-width: none; backdrop-filter: none !important; padding: 2px !important; }
+  .board-tool-group::-webkit-scrollbar { display: none; }
+  .board-tool-group .board-members-link { width: 32px !important; height: 32px !important; flex-shrink: 0; }
+
+  /* row 2: one strip of icon controls (swipe for more) */
+  .board-controls { display: flex !important; flex-wrap: nowrap !important; align-items: center !important; gap: 6px !important; overflow-x: auto; scrollbar-width: none; margin: 0 !important; padding: 0 !important; }
+  .board-controls::-webkit-scrollbar { display: none; }
+  .board-controls-right, .board-toolbar { display: contents !important; }
+  .view-tabs { flex-shrink: 0; }
+  .view-tabs button { font-size: 0 !important; padding: 0 9px !important; height: 32px !important; gap: 0 !important; }
+  .view-tabs button svg { width: 15px; height: 15px; }
+  .bt-search { flex: 1 0 120px; min-width: 120px; height: 34px !important; }
+  .bt-search input { font-size: 13px !important; min-width: 0; }
+  .bt-chip, .add-task-btn { font-size: 0 !important; gap: 0 !important; padding: 0 !important; width: 34px; height: 34px !important; min-width: 34px; justify-content: center; flex-shrink: 0; }
+  .bt-chip svg, .add-task-btn svg { width: 16px !important; height: 16px !important; }
+  .bt-filter-wrap, .add-list-wrap { flex-shrink: 0; }
+  .sort-by { flex-shrink: 0; width: 34px; height: 34px !important; padding: 0 !important; justify-content: center; position: relative; overflow: hidden; }
+  .sort-by select { position: absolute; inset: 0; opacity: 0; width: 100%; cursor: pointer; }
+  .sort-by.is-on { color: var(--brand) !important; }
+  .bt-summary, .bt-count, .bt-clear { display: none !important; }
+
+  /* pop-ups open as full-width panels so the swipe strips can't clip them */
+  .bt-pop, .add-list-pop { position: fixed !important; left: 10px !important; right: 10px !important; top: 110px !important; width: auto !important; max-height: calc(100dvh - 190px); overflow-y: auto; z-index: 80 !important; }
+  .board-panel.tool-panel, .board-panel { position: fixed !important; left: 8px !important; right: 8px !important; top: 60px !important; width: auto !important; max-width: none !important; max-height: calc(100dvh - 140px) !important; z-index: 80 !important; }
+
+  /* duplicates: the badge on the tool icon is enough on a phone */
+  .dup-banner, .dup-banner-mini { display: none !important; }
+  .demo-banner { margin: 6px 12px 0 !important; padding: 8px 10px !important; font-size: 12.5px !important; }
+}
+@media (max-width: 720px) {
+  .board-page-header .board-title-block { flex: 0 1 auto !important; max-width: 44% !important; min-width: 0 !important; overflow: hidden; }
+  .board-page-header .board-title-line { min-width: 0 !important; overflow: hidden; display: flex; }
+  .board-page-header .board-page-title { min-width: 0 !important; max-width: 100% !important; flex: 1 1 auto !important; }
+  .board-page-header .board-controls .bt-chip,
+  .board-page-header .board-controls .add-task-btn,
+  .board-page-header .board-controls .view-tabs button { font-size: 0 !important; letter-spacing: 0 !important; }
+  .board-page-header .board-controls .bt-chip svg,
+  .board-page-header .board-controls .add-task-btn svg { width: 16px !important; height: 16px !important; }
+}
+@media (max-width: 720px) { .board-page-header .board-title-line { width: 100% !important; max-width: 100% !important; } }
