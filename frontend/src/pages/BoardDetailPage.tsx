@@ -173,7 +173,22 @@ export default function BoardDetailPage() {
     };
   })();
 
+  // The board the page is showing *now*. Anything that finishes later (a reload, a save, a background
+  // check) for a different board must not touch the screen: it would drag the user back to that board.
+  const idRef = useRef(String(id));
+  useEffect(() => { idRef.current = String(id); }, [id]);
+  // windows and panels belong to one board: close them when the user moves to another board
+  const prevId = useRef(id);
   useEffect(() => {
+    if (prevId.current === id) return;
+    prevId.current = id;
+    setSelectedCard(null); setTool(null); setMergeFlag(null); setManagingList(null);
+    setDups([]); setInvitePanelOpen(false); setPermsPanelOpen(false); setListOpen(false); setRuleToast(null);
+  }, [id]);
+  const isCurrent = (boardId: string | number | undefined) => boardId !== undefined && String(boardId) === idRef.current;
+
+  useEffect(() => {
+    let alive = true;          // false once the user has moved to another board
     const openCardId = (location.state as { openCardId?: number } | null)?.openCardId ?? null;
     if (openCardId || (location.state as { openTool?: string } | null)?.openTool) window.history.replaceState({}, '');
 
@@ -193,6 +208,7 @@ export default function BoardDetailPage() {
       api.get(`/api/boards/${id}/permissions`),
       api.get<BoardRole[]>(`/api/boards/${id}/roles`).catch(() => ({ data: [] as BoardRole[] })),
     ]).then(([boardRes, membersRes, permsRes, rolesRes]) => {
+      if (!alive) return;
       setRoles(rolesRes.data);
       loadDuplicates();
       const b: Board = boardRes.data;
@@ -208,7 +224,8 @@ export default function BoardDetailPage() {
         const card = b.lists.flatMap((l) => l.cards).find((c) => c.id === openCardId);
         if (card) setSelectedCard(card);
       }
-    }).catch(() => { boardCache.delete(cacheKey); navigate('/'); });
+    }).catch(() => { if (!alive) return; boardCache.delete(cacheKey); navigate('/'); });
+    return () => { alive = false; };
   }, [id, navigate]);
 
   // keep the remembered copy current as the board changes on screen
@@ -237,6 +254,9 @@ export default function BoardDetailPage() {
     document.addEventListener('mousedown', handler);
     return () => document.removeEventListener('mousedown', handler);
   }, [invitePanelOpen, permsPanelOpen, activeMemberId, tool]);
+
+  // the live-update handler below is created once; it reaches the current reload functions through this
+  const latest = useRef({ reloadBoard: async () => {}, loadDuplicates: async () => {}, reloadRoles: async () => {} });
 
   const handleWsMessage = useCallback((msg: WsMessage) => {
     setBoard((b) => {
@@ -351,11 +371,11 @@ export default function BoardDetailPage() {
       }
     });
 
-    if (msg.type === 'duplicates_changed') loadDuplicates();
-    if (msg.type === 'board_refresh') { reloadBoard(); loadDuplicates(); }
+    if (msg.type === 'duplicates_changed') latest.current.loadDuplicates();
+    if (msg.type === 'board_refresh') { latest.current.reloadBoard(); latest.current.loadDuplicates(); }
 
     if (msg.type === 'roles_changed' || msg.type === 'member_updated') {
-      reloadRoles();
+      latest.current.reloadRoles();
     }
 
     if (msg.type === 'permissions_updated') {
@@ -448,15 +468,19 @@ export default function BoardDetailPage() {
   };
 
   const loadDuplicates = async () => {
+    const forId = idRef.current;
     try {
-      const { data } = await api.get<{ can_merge: boolean; items: DuplicateFlag[] }>(`/api/boards/${id}/duplicates`);
+      const { data } = await api.get<{ can_merge: boolean; items: DuplicateFlag[] }>(`/api/boards/${forId}/duplicates`);
+      if (!isCurrent(forId)) return;
       setDups(data.items);
       setDupCanMerge(data.can_merge);
     } catch { /* not critical */ }
   };
 
   const reloadRoles = async () => {
-    const [r, m] = await Promise.all([api.get<BoardRole[]>(`/api/boards/${id}/roles`), api.get<BoardMember[]>(`/api/boards/${id}/members`)]);
+    const forId = idRef.current;
+    const [r, m] = await Promise.all([api.get<BoardRole[]>(`/api/boards/${forId}/roles`), api.get<BoardMember[]>(`/api/boards/${forId}/members`)]);
+    if (!isCurrent(forId)) return;
     setRoles(r.data);
     setBoardMembers(m.data);
     const me = m.data.find((x) => x.user.id === currentUser?.id);
@@ -478,8 +502,20 @@ export default function BoardDetailPage() {
   };
 
   const reloadBoard = async () => {
-    const { data } = await api.get<Board>(`/api/boards/${id}`);
-    setBoard(data);
+    const forId = idRef.current;
+    try {
+      const { data } = await api.get<Board>(`/api/boards/${forId}`);
+      if (!isCurrent(forId) || !isCurrent(data.id)) return;
+      setBoard(data);
+    } catch { /* keep what's on screen; the next refresh will try again */ }
+  };
+
+  useEffect(() => { latest.current = { reloadBoard, loadDuplicates, reloadRoles }; });
+
+  /** Board updates coming back from the board view (drags, reverts) only apply to the board on screen. */
+  const applyBoardChange = (next: Board) => {
+    if (!isCurrent(next.id)) return;
+    setBoard((prev) => (prev && prev.id === next.id ? next : prev));
   };
 
   const openTool = async (t: 'priorities' | 'activity' | 'archive' | 'media' | 'roles' | 'duplicates' | 'workload') => {
@@ -966,7 +1002,7 @@ export default function BoardDetailPage() {
             filtersActive={filtersActive(filters) || sortBy !== 'manual'}
             cardSort={cardSort}
             onCardClick={(card) => setSelectedCard(card)}
-            onBoardChange={setBoard}
+            onBoardChange={applyBoardChange}
             userPerms={userPerms}
             zoom={zoom / 100}
             canManageLists={isOwner || myRole === 'owner' || myRole === 'admin' || !!currentUser?.is_admin}

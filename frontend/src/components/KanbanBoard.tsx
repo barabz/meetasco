@@ -53,6 +53,14 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
 
   const updateDrag = (d: DragState | null) => { dragRef.current = d; setDrag(d); };
 
+  /** Tell the user a save failed and why (a rule the server enforced, or the connection). */
+  const reportSaveError = (err: unknown) => {
+    const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+    const offline = !(err as { response?: unknown })?.response;
+    onRuleError?.(detail || (offline ? 'Couldn’t save that move: check your internet connection. The card was put back.'
+      : 'Couldn’t save that move. The card was put back; please try again.'));
+  };
+
   // ── Commit a finished card move (optimistic, then persist) ───────────────────
   const commitMove = async (d: DragState) => {
     const b = boardLatest.current;
@@ -73,7 +81,10 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
       onBoardChange({ ...b, lists: b.lists.map((l) => (l.id === d.fromListId ? { ...l, cards: positioned } : l)) });
       try {
         await api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: positioned.map((c) => c.id) });
-      } catch (err) { console.error('card reorder persist failed', err); }
+      } catch (err) {
+        onBoardChange(b);                       // the new order wasn't saved: show the saved one again
+        reportSaveError(err);
+      }
     } else {
       const newFrom = withoutCard.map((c, i) => ({ ...c, position: i }));
       const sortedTo = [...toList.cards].sort((a, c) => a.position - c.position || a.id - c.id);
@@ -83,16 +94,17 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
         ...b,
         lists: b.lists.map((l) => (l.id === d.fromListId ? { ...l, cards: newFrom } : l.id === d.overListId ? { ...l, cards: newTo } : l)),
       });
+      // 1) the list the card goes into: this is the save that actually moves it (and checks list rules)
       try {
-        await Promise.all([
-          api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: newFrom.map((c) => c.id) }),
-          api.patch(`/api/lists/${d.overListId}/cards/reorder`, { card_ids: newTo.map((c) => c.id) }),
-        ]);
+        await api.patch(`/api/lists/${d.overListId}/cards/reorder`, { card_ids: newTo.map((c) => c.id) });
       } catch (err) {
-        const detail = (err as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-        onBoardChange(b);                       // put the card back where it was
-        if (detail) onRuleError?.(detail); else console.error('card move persist failed', err);
+        onBoardChange(b);                       // not moved on the server: put it back where it was
+        reportSaveError(err);
+        return;
       }
+      // 2) renumber the list it left; if this one fails the move still stands, only the order is off
+      api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: newFrom.map((c) => c.id) })
+        .catch((err) => console.warn('could not renumber the old list', err));
     }
   };
 
