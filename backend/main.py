@@ -1,7 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException, status, UploadFile, File, WebSocket, WebSocketDisconnect, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, selectinload, joinedload, noload
 from sqlalchemy import func
 from pydantic import BaseModel
 import json as _json
@@ -203,6 +203,18 @@ def _ensure_priorities(board: models.Board, db: Session):
             db.add(models.Priority(board_id=board.id, name=p["name"], color=p["color"], position=i))
         db.commit()
         db.refresh(board)
+
+
+def _load_board_full(board_id: int, db: Session) -> models.Board:
+    """The whole board in a handful of queries (lists, cards and everything on the cards), not one per list."""
+    board = (db.query(models.Board)
+             .options(selectinload(models.Board.lists).selectinload(models.List.cards),
+                      selectinload(models.Board.labels), selectinload(models.Board.priorities),
+                      joinedload(models.Board.owner))
+             .filter(models.Board.id == board_id).first())
+    if not board:
+        raise HTTPException(404, "Board not found")
+    return board
 
 
 def _board_out(board: models.Board) -> schemas.BoardOut:
@@ -638,8 +650,8 @@ def create_board(board_in: schemas.BoardCreate, db: Session = Depends(get_db), c
 
 @app.get("/api/boards/{board_id}", response_model=schemas.BoardOut)
 def get_board(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
-    board = _get_board_or_404(board_id, db)
     _assert_board_member(board_id, current_user.id, db)
+    board = _load_board_full(board_id, db)
     _ensure_priorities(board, db)
     return _board_out(board)
 
@@ -1778,24 +1790,31 @@ def _generate_due_notifications(user: models.User, db: Session):
     """One 'due soon' / 'overdue' notification per card + deadline for cards assigned to the user."""
     now = datetime.now(timezone.utc)
     soon = now + timedelta(hours=24)
-    cards = (
-        db.query(models.Card)
+    # plain columns only (no card objects, so none of their labels/comments/etc. get loaded)
+    rows = (
+        db.query(models.Card.id, models.Card.title, models.Card.deadline, models.List.board_id)
         .join(models.card_members, models.card_members.c.card_id == models.Card.id)
-        .filter(models.card_members.c.user_id == user.id, models.Card.is_archived.is_(False),
+        .join(models.List, models.List.id == models.Card.list_id)
+        .filter(models.card_members.c.user_id == user.id, models.Card.is_archived.is_(False), models.List.is_archived.is_(False),
                 models.Card.is_completed.is_(False), models.Card.deadline.isnot(None), models.Card.deadline < soon)
         .all()
     )
+    if not rows:
+        return
+    wanted = {}
+    for cid, title, deadline, board_id in rows:
+        overdue = deadline < now
+        key = f"{'overdue' if overdue else 'due'}:{cid}:{deadline.date().isoformat()}"
+        wanted[key] = (cid, title, deadline, board_id, overdue)
+    have = {k for (k,) in db.query(models.Notification.key).filter(models.Notification.user_id == user.id,
+                                                                  models.Notification.key.in_(list(wanted))).all()}
     added = False
-    for c in cards:
-        if c.list.is_archived:
+    for key, (cid, title, deadline, board_id, overdue) in wanted.items():
+        if key in have:
             continue
-        overdue = c.deadline < now
-        key = f"{'overdue' if overdue else 'due'}:{c.id}:{c.deadline.date().isoformat()}"
-        if db.query(models.Notification).filter(models.Notification.user_id == user.id, models.Notification.key == key).first():
-            continue
-        msg = f'"{c.title}" is overdue' if overdue else f'"{c.title}" is due {c.deadline.strftime("%b %d, %H:%M")}'
+        msg = f'"{title}" is overdue' if overdue else f'"{title}" is due {deadline.strftime("%b %d, %H:%M")}'
         db.add(models.Notification(user_id=user.id, type="overdue" if overdue else "due_soon", message=msg,
-                                   board_id=c.list.board_id, card_id=c.id, key=key))
+                                   board_id=board_id, card_id=cid, key=key))
         added = True
     if added:
         db.commit()
@@ -3179,10 +3198,22 @@ def _card_brief(c: models.Card) -> dict:
     }
 
 
-def _flag_out(f: models.DuplicateFlag, db: Session) -> dict:
-    a = db.query(models.Card).filter(models.Card.id == f.card_id).first()
-    b = db.query(models.Card).filter(models.Card.id == f.similar_id).first()
-    by = db.query(models.User).filter(models.User.id == f.created_by).first() if f.created_by else None
+def _cards_by_id(ids, db: Session) -> dict:
+    """Load many cards (with their list) in one go; their labels, members, checklists etc. come in batches."""
+    ids = {i for i in ids if i}
+    if not ids:
+        return {}
+    return {c.id: c for c in db.query(models.Card).options(joinedload(models.Card.list)).filter(models.Card.id.in_(ids)).all()}
+
+
+def _flag_out(f: models.DuplicateFlag, db: Session, cards: Optional[dict] = None, users: Optional[dict] = None) -> dict:
+    if cards is None:
+        cards = _cards_by_id([f.card_id, f.similar_id], db)
+    a, b = cards.get(f.card_id), cards.get(f.similar_id)
+    if users is not None:
+        by = users.get(f.created_by)
+    else:
+        by = db.query(models.User).filter(models.User.id == f.created_by).first() if f.created_by else None
     out = {"id": f.id, "score": f.score, "reasons": [r for r in (f.reasons or "").split(", ") if r], "status": f.status,
            "created_at": f.created_at, "created_by": by.full_name if by else None,
            "card": _card_brief(a) if a else None, "similar": _card_brief(b) if b else None}
@@ -3347,6 +3378,8 @@ def board_workload(board_id: int, db: Session = Depends(get_db), current_user: m
     urgent_ids = {p.id for p in prios[:2]}
 
     cards = (db.query(models.Card).join(models.List, models.Card.list_id == models.List.id)
+             .options(noload(models.Card.comments), noload(models.Card.attachments), noload(models.Card.checklists),
+                      noload(models.Card.labels), joinedload(models.Card.list))
              .filter(models.List.board_id == board_id, models.Card.is_archived == False, models.List.is_archived == False)  # noqa: E712
              .all())
     member_ids = {m.user_id for m in board.members} | {board.owner_id}
@@ -3411,7 +3444,11 @@ def list_duplicates(board_id: int, status: str = "pending", db: Session = Depend
     if status != "all":
         q = q.filter(models.DuplicateFlag.status == status)
     flags = [f for f in q.order_by(models.DuplicateFlag.created_at.desc()).all()]
-    return {"can_merge": _can_merge(board, current_user, db), "items": [x for x in (_flag_out(f, db) for f in flags) if x["card"] and x["similar"]]}
+    cards = _cards_by_id([f.card_id for f in flags] + [f.similar_id for f in flags], db)
+    uids = {f.created_by for f in flags if f.created_by}
+    users = {u.id: u for u in db.query(models.User).filter(models.User.id.in_(uids)).all()} if uids else {}
+    items = [_flag_out(f, db, cards, users) for f in flags]
+    return {"can_merge": _can_merge(board, current_user, db), "items": [x for x in items if x["card"] and x["similar"]]}
 
 
 @app.get("/api/cards/{card_id}/similar")
