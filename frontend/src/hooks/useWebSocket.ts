@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import api, { API_URL, REALTIME, msSinceLastWrite } from '../api/client';
+import { pendingSaves } from '../utils/saveQueue';
 
 export type WsMessage = { type: string; [key: string]: unknown };
 
@@ -35,7 +36,7 @@ export function useWebSocket(
         // skip while the tab is hidden or a card is being dragged
         // skip while the tab is hidden, a card is being dragged, or this browser just saved something
         // (its own change is already on screen; reloading mid-save could briefly show the old state)
-        if (!document.hidden && !document.querySelector('.is-dragging, .drag-clone') && msSinceLastWrite() > QUIET_MS) {
+        if (!document.hidden && !document.querySelector('.is-dragging, .drag-clone') && msSinceLastWrite() > QUIET_MS && pendingSaves() === 0) {
           try {
             const { data } = await api.get<{ version: string }>(`/api/boards/${boardId}/version`);
             if (stopped) return;           // the user left this board while we were asking

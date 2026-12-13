@@ -3,6 +3,7 @@ import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown } from 'lucide-react';
 import type { Board, Card, List, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import ListSettingsModal from '../components/ListSettingsModal';
+import { whenSaved } from '../utils/saveQueue';
 import api from '../api/client';
 import Layout from '../components/Layout';
 import KanbanBoard from '../components/KanbanBoard';
@@ -202,12 +203,13 @@ export default function BoardDetailPage() {
       setLoading(true);
     }
 
-    Promise.all([
+    // wait for any moves still being saved, so the server's answer already includes them
+    whenSaved().then(() => Promise.all([
       api.get(`/api/boards/${id}`),
       api.get(`/api/boards/${id}/members`),
       api.get(`/api/boards/${id}/permissions`),
       api.get<BoardRole[]>(`/api/boards/${id}/roles`).catch(() => ({ data: [] as BoardRole[] })),
-    ]).then(([boardRes, membersRes, permsRes, rolesRes]) => {
+    ])).then(([boardRes, membersRes, permsRes, rolesRes]) => {
       if (!alive) return;
       setRoles(rolesRes.data);
       loadDuplicates();
@@ -504,6 +506,7 @@ export default function BoardDetailPage() {
   const reloadBoard = async () => {
     const forId = idRef.current;
     try {
+      await whenSaved();                      // never reload over moves that are still being saved
       const { data } = await api.get<Board>(`/api/boards/${forId}`);
       if (!isCurrent(forId) || !isCurrent(data.id)) return;
       setBoard(data);

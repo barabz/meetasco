@@ -4,6 +4,7 @@ import type { Board, Card, List, UserPerms } from '../types';
 import KanbanColumn from './KanbanColumn';
 import type { DragState } from './KanbanColumn';
 import api from '../api/client';
+import { enqueueSave } from '../utils/saveQueue';
 
 interface Props {
   board: Board;
@@ -32,6 +33,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
   const canEditCard = userPerms?.can_edit_card ?? true;
   const [addingList, setAddingList] = useState(false);
   const listLock = useRef(false);
+  const moveSeq = useRef(0);
   const [newListTitle, setNewListTitle] = useState('');
   const [dropOverListId, setDropOverListId] = useState<number | null>(null);
   const [drag, setDrag] = useState<DragState | null>(null);
@@ -79,10 +81,11 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
       const positioned = reordered.map((c, i) => ({ ...c, position: i }));
       if (positioned.every((c, i) => sortedFrom[i]?.id === c.id)) return; // dropped where it started
       onBoardChange({ ...b, lists: b.lists.map((l) => (l.id === d.fromListId ? { ...l, cards: positioned } : l)) });
+      const seq = ++moveSeq.current;
       try {
-        await api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: positioned.map((c) => c.id) });
+        await enqueueSave(() => api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: positioned.map((c) => c.id) }));
       } catch (err) {
-        onBoardChange(b);                       // the new order wasn't saved: show the saved one again
+        if (seq === moveSeq.current) onBoardChange(b);   // nothing newer on top of it: show the saved order again
         reportSaveError(err);
       }
     } else {
@@ -94,17 +97,20 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
         ...b,
         lists: b.lists.map((l) => (l.id === d.fromListId ? { ...l, cards: newFrom } : l.id === d.overListId ? { ...l, cards: newTo } : l)),
       });
+      // Saved through the shared queue so quick moves reach the server in the order they were made.
       // 1) the list the card goes into: this is the save that actually moves it (and checks list rules)
+      // 2) renumber the list it left; if only this fails the move still stands
+      const seq = ++moveSeq.current;
       try {
-        await api.patch(`/api/lists/${d.overListId}/cards/reorder`, { card_ids: newTo.map((c) => c.id) });
+        await enqueueSave(async () => {
+          await api.patch(`/api/lists/${d.overListId}/cards/reorder`, { card_ids: newTo.map((c) => c.id) });
+          await api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: newFrom.map((c) => c.id) })
+            .catch((err) => console.warn('could not renumber the old list', err));
+        });
       } catch (err) {
-        onBoardChange(b);                       // not moved on the server: put it back where it was
-        reportSaveError(err);
-        return;
+        if (seq === moveSeq.current) onBoardChange(b);   // not moved on the server: put it back
+        reportSaveError(err);                            // (the board also reloads the saved state)
       }
-      // 2) renumber the list it left; if this one fails the move still stands, only the order is off
-      api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: newFrom.map((c) => c.id) })
-        .catch((err) => console.warn('could not renumber the old list', err));
     }
   };
 
@@ -305,7 +311,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
     const reordered = ordered.map((l, i) => ({ ...l, position: i }));
     onBoardChange({ ...board, lists: reordered });
     try {
-      await api.patch(`/api/boards/${board.id}/lists/reorder`, { list_ids: reordered.map((l) => l.id) });
+      await enqueueSave(() => api.patch(`/api/boards/${board.id}/lists/reorder`, { list_ids: reordered.map((l) => l.id) }));
     } catch (err) {
       console.error('list reorder persist failed', err);
     }

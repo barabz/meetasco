@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import Sidebar from './Sidebar';
 import Header from './Header';
 import SystemBanners from './SystemBanners';
+import SaveIndicator from './SaveIndicator';
 
 interface LayoutProps {
   children: ReactNode;
@@ -20,6 +21,7 @@ export default function Layout({ children }: LayoutProps) {
         <div className="stage-main">
           <SystemBanners />
           <Header />
+          <SaveIndicator />
           <main className="app-main" key={pathname}>
             {children}
           </main>
