@@ -1,19 +1,23 @@
+import { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
+import Loader from './components/Loader';
 import LoginPage from './pages/LoginPage';
 import HomePage from './pages/HomePage';
 import BoardDetailPage from './pages/BoardDetailPage';
-import CalendarPage from './pages/CalendarPage';
-import MembersPage from './pages/MembersPage';
-import InvitePage from './pages/InvitePage';
-import AdminPage from './pages/AdminPage';
-import BillingPage from './pages/BillingPage';
-import LandingPage from './pages/LandingPage';
-import FeedbackPage from './pages/FeedbackPage';
-import SettingsPage from './pages/SettingsPage';
-import ActivityPage from './pages/ActivityPage';
-import TasksHistoryPage from './pages/TasksHistoryPage';
+
+// Pages that aren't needed on most visits load only when opened, so the first load is lighter.
+const CalendarPage = lazy(() => import('./pages/CalendarPage'));
+const MembersPage = lazy(() => import('./pages/MembersPage'));
+const InvitePage = lazy(() => import('./pages/InvitePage'));
+const AdminPage = lazy(() => import('./pages/AdminPage'));
+const BillingPage = lazy(() => import('./pages/BillingPage'));
+const LandingPage = lazy(() => import('./pages/LandingPage'));
+const FeedbackPage = lazy(() => import('./pages/FeedbackPage'));
+const SettingsPage = lazy(() => import('./pages/SettingsPage'));
+const ActivityPage = lazy(() => import('./pages/ActivityPage'));
+const TasksHistoryPage = lazy(() => import('./pages/TasksHistoryPage'));
 
 /** After an explicit logout go to the landing page; otherwise (expired link, deep link) ask to sign in. */
 const signedOutTarget = () => (sessionStorage.getItem('meetasco_signed_out') ? '/' : '/login');
@@ -32,6 +36,7 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
 function AppRoutes() {
   const { isAuthenticated } = useAuth();
   return (
+    <Suspense fallback={<Loader size="lg" label="Loading" className="loading-state" />}>
     <Routes>
       <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <LoginPage />} />
       <Route path="/" element={isAuthenticated ? <HomePage /> : <LandingPage />} />
@@ -49,6 +54,7 @@ function AppRoutes() {
       <Route path="/admin/:tab" element={<AdminRoute><AdminPage /></AdminRoute>} />
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
   );
 }
 

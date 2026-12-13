@@ -55,6 +55,13 @@ const FULL_PERMS: UserPerms = {
   can_invite: true,
 };
 
+/**
+ * Boards opened during this visit, so switching back to one shows it at once
+ * (it is still refreshed from the server straight away). Keyed by user + board.
+ */
+interface BoardSnapshot { board: Board; members: BoardMember[]; perms: BoardPermission[]; roles: BoardRole[]; myRole: string }
+const boardCache = new Map<string, BoardSnapshot>();
+
 const NO_PERMS: UserPerms = {
   can_add_list: false, can_delete_list: false, can_add_card: false, can_delete_card: false, can_edit_card: false,
   can_assign_members: false, can_manage_labels: false, can_manage_members: false, can_invite: false,
@@ -170,6 +177,16 @@ export default function BoardDetailPage() {
     const openCardId = (location.state as { openCardId?: number } | null)?.openCardId ?? null;
     if (openCardId || (location.state as { openTool?: string } | null)?.openTool) window.history.replaceState({}, '');
 
+    const cacheKey = `${currentUser?.id ?? 0}:${id}`;
+    const cached = boardCache.get(cacheKey);
+    if (cached) {
+      // show the board we already have right away; fresh data replaces it below
+      setBoard(cached.board); setBoardMembers(cached.members); setPermissions(cached.perms); setRoles(cached.roles);
+      setMyRole(cached.myRole); setLoading(false);
+    } else {
+      setLoading(true);
+    }
+
     Promise.all([
       api.get(`/api/boards/${id}`),
       api.get(`/api/boards/${id}/members`),
@@ -186,12 +203,21 @@ export default function BoardDetailPage() {
       const me = membersRes.data.find((m: BoardMember) => m.user.id === currentUser?.id);
       if (me) setMyRole(me.role);
       setPermissions(permsRes.data);
+      boardCache.set(cacheKey, { board: b, members: membersRes.data, perms: permsRes.data, roles: rolesRes.data, myRole: me?.role ?? 'member' });
       if (openCardId !== null) {
         const card = b.lists.flatMap((l) => l.cards).find((c) => c.id === openCardId);
         if (card) setSelectedCard(card);
       }
-    }).catch(() => navigate('/'));
+    }).catch(() => { boardCache.delete(cacheKey); navigate('/'); });
   }, [id, navigate]);
+
+  // keep the remembered copy current as the board changes on screen
+  useEffect(() => {
+    if (!board || String(board.id) !== String(id)) return;
+    const key = `${currentUser?.id ?? 0}:${id}`;
+    const prev = boardCache.get(key);
+    if (prev) boardCache.set(key, { ...prev, board, members: boardMembers, roles });
+  }, [board, boardMembers, roles, id, currentUser?.id]);
 
   useEffect(() => {
     const handler = (e: MouseEvent) => {
