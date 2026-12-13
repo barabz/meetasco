@@ -13,14 +13,19 @@ export const REALTIME: 'ws' | 'poll' = (import.meta.env.VITE_REALTIME as 'ws' | 
 
 const api = axios.create({ baseURL: API_URL });
 
+/** When this browser last saved something. The background change check waits until things are quiet. */
+let lastWriteAt = 0;
+export const msSinceLastWrite = () => Date.now() - lastWriteAt;
+
 api.interceptors.request.use((config) => {
+  if (config.method && config.method.toLowerCase() !== 'get') lastWriteAt = Date.now();
   const token = localStorage.getItem('taskboard_token');
   if (token) config.headers.Authorization = `Bearer ${token}`;
   return config;
 });
 
 api.interceptors.response.use(
-  (res) => res,
+  (res) => { if (res.config.method && res.config.method.toLowerCase() !== 'get') lastWriteAt = Date.now(); return res; },
   (err) => {
     const isAuthRequest = /\/api\/auth\/(login|register)$/.test(err.config?.url ?? '');
     // Only an expired/revoked session (a request that carried a token) sends you to sign in.
