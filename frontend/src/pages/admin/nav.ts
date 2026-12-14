@@ -1,6 +1,6 @@
-import { Activity, Users, LayoutGrid, Inbox, ScrollText, BarChart3, HardDrive, Settings, MessageSquareHeart } from 'lucide-react';
+import { Activity, Users, LayoutGrid, Inbox, ScrollText, BarChart3, HardDrive, Settings, MessageSquareHeart, DatabaseBackup } from 'lucide-react';
 
-export type AdminTab = 'overview' | 'users' | 'boards' | 'requests' | 'feedback' | 'audit' | 'analytics' | 'storage' | 'settings';
+export type AdminTab = 'overview' | 'users' | 'boards' | 'requests' | 'feedback' | 'audit' | 'analytics' | 'storage' | 'backups' | 'settings';
 
 /** Admin sections, in sidebar order: overview → people → content → insight → system. */
 export const ADMIN_TABS: { key: AdminTab; label: string; icon: typeof Activity; title: string; sub: string }[] = [
@@ -12,6 +12,7 @@ export const ADMIN_TABS: { key: AdminTab; label: string; icon: typeof Activity; 
   { key: 'storage', label: 'Storage', icon: HardDrive, title: 'Storage', sub: 'Attachments by board and uploader.' },
   { key: 'analytics', label: 'Analytics', icon: BarChart3, title: 'Analytics', sub: 'Activity, sign-ins and growth over time.' },
   { key: 'audit', label: 'Audit log', icon: ScrollText, title: 'Audit log', sub: 'Who did what, and when.' },
+  { key: 'backups', label: 'Backups', icon: DatabaseBackup, title: 'Backups', sub: 'Full copies of the database you can download or restore.' },
   { key: 'settings', label: 'Settings', icon: Settings, title: 'Settings', sub: 'Limits, pricing, announcements and defaults.' },
 ];
 

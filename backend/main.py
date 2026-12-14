@@ -10,9 +10,9 @@ from jose import JWTError, jwt
 import os, uuid, secrets, re, contextvars
 from datetime import datetime, timedelta, timezone
 
-import models, schemas, auth, sysutil, billing, similarity, demo_copy
+import models, schemas, auth, sysutil, billing, similarity, demo_copy, backup
 from sqlalchemy.orm import object_session
-from database import engine, get_db
+from database import engine, get_db, SessionLocal
 from websocket_manager import manager
 
 import storage
@@ -24,9 +24,15 @@ app = FastAPI(title="TaskBoard API")
 
 @app.middleware("http")
 async def _remember_method(request, call_next):
-    """Board access checks use the HTTP method to let anyone read (but not change) demo boards."""
+    """Board access checks use the HTTP method to let anyone read (but not change) demo boards.
+    Also adds standard security headers to every response."""
     _request_method.set(request.method)
-    return await call_next(request)
+    response = await call_next(request)
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    return response
 
 app.add_middleware(
     CORSMiddleware,
@@ -39,14 +45,23 @@ app.add_middleware(
 from fastapi import Response as _Response
 
 
+SAFE_INLINE = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+
+
 @app.get("/uploads/{name}")
 def serve_upload(name: str):
-    """Board covers and media previews (public by file name, like the old static folder)."""
+    """Board covers, media previews and pasted images. Only plain images are shown in the browser;
+    anything else (HTML, SVG, scripts…) is sent as a download so it can never run inside the app."""
     data = storage.read(name)
     if data is None:
         raise HTTPException(404, "File not found")
-    return _Response(content=data, media_type=mimetypes.guess_type(name)[0] or "application/octet-stream",
-                     headers={"Cache-Control": "public, max-age=86400"})
+    ext = os.path.splitext(name)[1].lower()
+    headers = {"Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff"}
+    if ext in SAFE_INLINE:
+        return _Response(content=data, media_type=SAFE_INLINE[ext], headers=headers)
+    headers["Content-Disposition"] = f'attachment; filename="{os.path.basename(name)}"'
+    headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
+    return _Response(content=data, media_type="application/octet-stream", headers=headers)
 
 
 def _get_board_or_404(board_id: int, db: Session) -> models.Board:
@@ -325,8 +340,23 @@ def register(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
     return {"access_token": auth.token_for(user), "token_type": "bearer", "user": user}
 
 
+LOGIN_MAX_FAILS = 8
+LOGIN_WINDOW_MIN = 15
+
+
+def _too_many_failed_logins(username: str, db: Session) -> bool:
+    since = datetime.now(timezone.utc) - timedelta(minutes=LOGIN_WINDOW_MIN)
+    fails = (db.query(func.count(models.SystemLog.id))
+             .filter(models.SystemLog.action == "login.failed", models.SystemLog.target_label == username[:50],
+                     models.SystemLog.created_at >= since).scalar() or 0)
+    return fails >= LOGIN_MAX_FAILS
+
+
 @app.post("/api/auth/login", response_model=schemas.Token)
 def login(creds: schemas.UserLogin, db: Session = Depends(get_db)):
+    # slow down password guessing: after too many wrong tries, pause this username for a while
+    if _too_many_failed_logins(creds.username or "", db):
+        raise HTTPException(429, f"Too many wrong passwords. For your safety this account is paused for {LOGIN_WINDOW_MIN} minutes.")
     user = db.query(models.User).filter(models.User.username == creds.username).first()
     if not user or not auth.verify_password(creds.password, user.hashed_password):
         sysutil.syslog(db, user, "login.failed", "user", user.id if user else None, creds.username[:50])
@@ -519,8 +549,13 @@ def my_tasks(db: Session = Depends(get_db), current_user: models.User = Depends(
 
 
 @app.get("/api/users", response_model=List[schemas.UserOut])
-def list_users(db: Session = Depends(get_db), _: models.User = Depends(auth.get_current_user)):
-    return db.query(models.User).all()
+def list_users(db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    """People you share a board with (everyone, for system admins). Keeps other users' emails private."""
+    if current_user.is_admin or current_user.is_support:
+        return db.query(models.User).all()
+    mine = db.query(models.BoardMember.board_id).filter(models.BoardMember.user_id == current_user.id)
+    ids = db.query(models.BoardMember.user_id).filter(models.BoardMember.board_id.in_(mine))
+    return db.query(models.User).filter((models.User.id.in_(ids)) | (models.User.id == current_user.id)).all()
 
 
 @app.get("/api/users/{user_id}/cards", response_model=List[schemas.CardOut])
@@ -3195,6 +3230,92 @@ def _flag_out(f: models.DuplicateFlag, db: Session, cards: Optional[dict] = None
             str(b.id): {"title": similarity.matched_words(b.title, shared), "description": similarity.matched_words(b.description or "", shared)},
         }
     return out
+
+
+# ── Database backups (system admins) ──────────────────────────────────────────
+BACKUP_BUCKET = "backups"
+_BACKUP_NAME = re.compile(r"meetasco-\d{8}-\d{6}(-[a-z]+)?\.json\.gz")
+
+
+def _backup_name(name: str) -> str:
+    if not _BACKUP_NAME.fullmatch(name or ""):
+        raise HTTPException(404, "Backup not found")
+    return name
+
+
+def _create_backup(admin: models.User, db: Session, tag: str = "") -> dict:
+    data = backup.make_backup(engine)
+    name = f"meetasco-{datetime.now(timezone.utc).strftime('%Y%m%d-%H%M%S')}{'-' + tag if tag else ''}.json.gz"
+    storage.save(name, data, "application/gzip", bucket=BACKUP_BUCKET)
+    info = backup.summary(data)
+    sysutil.syslog(db, admin, "backup.created", "backup", None, name, f"{info['row_count']} rows, {len(data)} bytes")
+    db.commit()
+    return {"name": name, "size": len(data), "row_count": info["row_count"], "tables": len(info["tables"])}
+
+
+@app.get("/api/admin/backups")
+def list_backups(_: models.User = Depends(auth.get_admin_viewer)):
+    return [b for b in storage.list_files(BACKUP_BUCKET) if _BACKUP_NAME.fullmatch(b["name"])]
+
+
+@app.post("/api/admin/backups")
+def create_backup(db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    return _create_backup(admin, db)
+
+
+@app.get("/api/admin/backups/{name}")
+def download_backup(name: str, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    name = _backup_name(name)
+    data = storage.read(name, bucket=BACKUP_BUCKET)
+    if data is None:
+        raise HTTPException(404, "Backup not found")
+    sysutil.syslog(db, admin, "backup.downloaded", "backup", None, name)
+    db.commit()
+    return _Response(content=data, media_type="application/gzip",
+                     headers={"Content-Disposition": f'attachment; filename="{name}"', "Cache-Control": "no-store"})
+
+
+@app.get("/api/admin/backups/{name}/summary")
+def backup_summary(name: str, _: models.User = Depends(auth.get_admin_viewer)):
+    data = storage.read(_backup_name(name), bucket=BACKUP_BUCKET)
+    if data is None:
+        raise HTTPException(404, "Backup not found")
+    return backup.summary(data)
+
+
+@app.delete("/api/admin/backups/{name}", status_code=204)
+def delete_backup(name: str, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    name = _backup_name(name)
+    storage.delete(name, bucket=BACKUP_BUCKET)
+    sysutil.syslog(db, admin, "backup.deleted", "backup", None, name)
+    db.commit()
+
+
+class RestoreBody(BaseModel):
+    confirm: str
+
+
+@app.post("/api/admin/backups/{name}/restore")
+def restore_backup_endpoint(name: str, body: RestoreBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+    """Replace ALL data with this backup. A safety backup of the current data is made first."""
+    if (body.confirm or "").strip().upper() != "RESTORE":
+        raise HTTPException(400, "Type RESTORE to confirm.")
+    name = _backup_name(name)
+    data = storage.read(name, bucket=BACKUP_BUCKET)
+    if data is None:
+        raise HTTPException(404, "Backup not found")
+    safety = _create_backup(admin, db, tag="before-restore")
+    admin_id, admin_name = admin.id, admin.username
+    db.close()                                   # release this session before the tables are replaced
+    try:
+        restored = backup.restore_backup(engine, data)
+    except Exception as e:  # noqa: BLE001
+        raise HTTPException(500, f"Restore failed and nothing was changed: {e.__class__.__name__}")
+    with SessionLocal() as s2:
+        actor = s2.get(models.User, admin_id)
+        sysutil.syslog(s2, actor, "backup.restored", "backup", None, name, f"by {admin_name}; safety copy {safety['name']}")
+        s2.commit()
+    return {"restored": restored, "safety_backup": safety["name"]}
 
 
 # ── Feedback (bug reports & suggestions) ──────────────────────────────────────

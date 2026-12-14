@@ -19,6 +19,7 @@ import AnalyticsTab from './admin/AnalyticsTab';
 import StorageTab from './admin/StorageTab';
 import SettingsTab from './admin/SettingsTab';
 import FeedbackTab from './admin/FeedbackTab';
+import BackupsTab from './admin/BackupsTab';
 import OverviewTab from './admin/OverviewTab';
 import Loader from '../components/Loader';
 
@@ -142,6 +143,7 @@ export default function AdminPage() {
             {tab === 'storage' && <StorageTab canEdit={canEdit} notify={notify} />}
             {tab === 'settings' && <SettingsTab canEdit={canEdit} notify={notify} />}
             {tab === 'feedback' && <FeedbackTab canEdit={canEdit} notify={notify} />}
+            {tab === 'backups' && <BackupsTab canEdit={canEdit} notify={notify} />}
           </>
         )}
 
