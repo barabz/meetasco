@@ -54,7 +54,8 @@
     {
       "source": "/(.*)",
       "destination": {
-        "service": "backend"
+        "service": "frontend",
+        "path": "/index.html"
       }
     }
   ],
