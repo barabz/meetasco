@@ -7,3 +7,4 @@ taskboard.db
 frontend/node_modules
 frontend/dist
 .impeccable
+backend/backups

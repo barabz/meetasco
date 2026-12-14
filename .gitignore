@@ -15,3 +15,7 @@ frontend/.vite/
 .env
 *.log
 check_db.py
+
+# database backups (contain password hashes and personal data)
+backend/backups/
+*.json.gz
