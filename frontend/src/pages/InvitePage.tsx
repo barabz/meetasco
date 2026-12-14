@@ -34,7 +34,7 @@ export default function InvitePage() {
     setJoining(true);
     try {
       await api.post(`/api/invite/${token}/join`);
-      navigate(`/boards/${info!.board_id}`);
+      navigate(`/boards/${info!.board_id}`, { state: { tour: 'member' } });
     } catch (e: unknown) {
       const msg = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
       if (msg === 'Already a member of this board') {

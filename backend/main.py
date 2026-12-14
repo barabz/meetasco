@@ -600,38 +600,6 @@ def my_demo_copy(board_id: int, db: Session = Depends(get_db), current_user: mod
     return {"id": demo_copy.make_copy(db, board, current_user).id}
 
 
-STARTER_LISTS = [
-    # (title, colour, description, auto_complete, reopen_on_leave)
-    ("To do", "#94a3b8", "Everything that still needs doing.", False, False),
-    ("In progress", "#3b82f6", "What the team is working on right now.", False, False),
-    ("Revision", "#f97316", "Sent back with changes to make.", False, False),
-    ("Done", "#22c55e", "Finished work. Cards are marked done when they arrive.", True, True),
-]
-WELCOME_CARD = """Welcome to your new board! This card shows how things work. Delete it whenever you like.
-
-## Try it
-- [ ] Drag this card to **In progress**
-- [ ] Click the card to add a due date, labels or people
-- [ ] Move it to **Done**: it gets marked as finished automatically
-
-Use **Add new list** to make your own lists, and the ⋯ on any list to rename it or set its rules."""
-
-
-def _starter_lists(board: models.Board, user: models.User, db: Session):
-    """New boards start with a simple workflow and one card that explains it."""
-    first = None
-    for i, (title, color, desc, auto_done, reopen) in enumerate(STARTER_LISTS):
-        lst = models.List(board_id=board.id, title=title, position=i, color=color, description=desc,
-                          auto_complete=auto_done, reopen_on_leave=reopen)
-        db.add(lst)
-        db.flush()
-        first = first or lst
-    card = models.Card(list_id=first.id, title="Start here: how this board works", description=WELCOME_CARD, position=0)
-    db.add(card)
-    db.flush()
-    card.members.append(user)
-
-
 @app.post("/api/boards", response_model=schemas.BoardOut)
 def create_board(board_in: schemas.BoardCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = models.Board(**board_in.model_dump(), owner_id=current_user.id)
@@ -641,7 +609,6 @@ def create_board(board_in: schemas.BoardCreate, db: Session = Depends(get_db), c
     db.add(membership)
     for i, p in enumerate(sysutil.get_settings(db)["default_priorities"]):
         db.add(models.Priority(board_id=board.id, name=p["name"], color=p["color"], position=i))
-    _starter_lists(board, current_user, db)
     _log(db, board.id, current_user, "board.created", "board", board.id, board.title)
     db.commit()
     db.refresh(board)
