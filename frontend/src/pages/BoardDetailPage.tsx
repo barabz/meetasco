@@ -1,9 +1,11 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown } from 'lucide-react';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown, CircleHelp } from 'lucide-react';
 import type { Board, Card, List, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import ListSettingsModal from '../components/ListSettingsModal';
 import { whenSaved } from '../utils/saveQueue';
+import BoardTour from '../components/BoardTour';
+import { OWNER_TOUR, MEMBER_TOUR, tourSeen, markTourSeen } from '../utils/tours';
 import api from '../api/client';
 import Layout from '../components/Layout';
 import KanbanBoard from '../components/KanbanBoard';
@@ -111,6 +113,8 @@ export default function BoardDetailPage() {
   const [managingList, setManagingList] = useState<List | null>(null);
   const [ruleToast, setRuleToast] = useState<string | null>(null);
   const listLock = useRef(false);
+  const [tour, setTour] = useState<'owner' | 'member' | null>(null);
+  const [tourRequest, setTourRequest] = useState<'owner' | 'member' | null>(null);
   const zoomKey = `meetasco_zoom_${id}`;
   const [zoom, setZoom] = useState<number>(() => Number(localStorage.getItem(`meetasco_zoom_${id}`)) || 100);
   const changeZoom = (z: number) => { const v = Math.min(130, Math.max(50, Math.round(z / 10) * 10)); setZoom(v); localStorage.setItem(zoomKey, String(v)); };
@@ -178,6 +182,19 @@ export default function BoardDetailPage() {
   // check) for a different board must not touch the screen: it would drag the user back to that board.
   const idRef = useRef(String(id));
   useEffect(() => { idRef.current = String(id); }, [id]);
+  // show the tour that was asked for (once per person), after the board has finished loading
+  useEffect(() => {
+    if (loading || !board || !tourRequest) return;
+    const kind = tourRequest;
+    setTourRequest(null);
+    if (!tourSeen(currentUser?.id, kind)) setTour(kind);
+  }, [loading, board, tourRequest, currentUser?.id]);
+
+  const closeTour = () => {
+    if (tour) markTourSeen(currentUser?.id, tour);
+    setTour(null);
+  };
+
   // windows and panels belong to one board: close them when the user moves to another board
   const prevId = useRef(id);
   useEffect(() => {
@@ -191,7 +208,9 @@ export default function BoardDetailPage() {
   useEffect(() => {
     let alive = true;          // false once the user has moved to another board
     const openCardId = (location.state as { openCardId?: number } | null)?.openCardId ?? null;
-    if (openCardId || (location.state as { openTool?: string } | null)?.openTool) window.history.replaceState({}, '');
+    const wantTour = (location.state as { tour?: 'owner' | 'member' } | null)?.tour ?? null;
+    setTourRequest(wantTour);
+    if (openCardId || wantTour || (location.state as { openTool?: string } | null)?.openTool) window.history.replaceState({}, '');
 
     const cacheKey = `${currentUser?.id ?? 0}:${id}`;
     const cached = boardCache.get(cacheKey);
@@ -786,6 +805,13 @@ export default function BoardDetailPage() {
             </div>
             </>)}
 
+            {/* Replay the guided tour */}
+            <div className="board-header-action">
+              <button className="board-members-link" onClick={() => { setTool(null); setTour(isOwner || userPerms.can_add_list ? 'owner' : 'member'); }} title="Board tour">
+                <CircleHelp size={16} /><span className="sr-only">Board tour</span>
+              </button>
+            </div>
+
             {/* Board tools: priorities / activity / archive */}
             <div className="board-header-action board-tools" ref={toolsRef}>
               <button className={`board-members-link${tool === 'priorities' ? ' board-members-link--active' : ''}`} onClick={() => openTool('priorities')} title="Priorities">
@@ -1038,6 +1064,8 @@ export default function BoardDetailPage() {
         <MergeModal flag={mergeFlag} onClose={() => setMergeFlag(null)}
           onMerged={() => { setMergeFlag(null); reloadBoard(); loadDuplicates(); }} />
       )}
+      {tour && <BoardTour steps={tour === 'owner' ? OWNER_TOUR : MEMBER_TOUR} onClose={closeTour} />}
+
       {managingList && (
         <ListSettingsModal
           list={managingList}

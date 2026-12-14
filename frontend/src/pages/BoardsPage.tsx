@@ -29,7 +29,7 @@ export default function BoardsPage() {
       setBoards((b) => [...b, data]);
       setShowCreate(false);
       setForm({ title: '', description: '', color: '#D97757' });
-      navigate(`/boards/${data.id}`);
+      navigate(`/boards/${data.id}`, { state: { tour: 'owner' } });
     } finally {
       setCreating(false);
     }
