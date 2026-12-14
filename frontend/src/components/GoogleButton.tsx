@@ -16,15 +16,26 @@ let loading: Promise<void> | null = null;
 function loadGoogle(): Promise<void> {
   if (window.google?.accounts?.id) return Promise.resolve();
   if (!loading) {
-    loading = new Promise((resolve, reject) => {
+    loading = afterPageLoad().then(() => new Promise<void>((resolve, reject) => {
       const s = document.createElement('script');
       s.src = SCRIPT; s.async = true; s.defer = true;
       s.onload = () => resolve();
       s.onerror = () => { loading = null; reject(new Error('Google sign-in could not load')); };
       document.head.appendChild(s);
-    });
+    }));
   }
   return loading;
+}
+
+/** Google's script is large (~170 KB with its frame), so fetch it only once our own page has finished loading. */
+function afterPageLoad(): Promise<void> {
+  return new Promise((resolve) => {
+    const idle = () => ('requestIdleCallback' in window
+      ? window.requestIdleCallback(() => resolve(), { timeout: 1500 })
+      : setTimeout(resolve, 200));
+    if (document.readyState === 'complete') idle();
+    else window.addEventListener('load', idle, { once: true });
+  });
 }
 
 /** "Sign in / up with Google". Google returns a signed ID token; our server checks it and signs the person in. */

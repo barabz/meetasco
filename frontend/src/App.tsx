@@ -3,11 +3,11 @@ import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import Loader from './components/Loader';
-import LoginPage from './pages/LoginPage';
-import HomePage from './pages/HomePage';
-import BoardDetailPage from './pages/BoardDetailPage';
 
-// Pages that aren't needed on most visits load only when opened, so the first load is lighter.
+// Every page loads only when opened, so the first visit downloads just the page being shown.
+const LoginPage = lazy(() => import('./pages/LoginPage'));
+const HomePage = lazy(() => import('./pages/HomePage'));
+const BoardDetailPage = lazy(() => import('./pages/BoardDetailPage'));
 const CalendarPage = lazy(() => import('./pages/CalendarPage'));
 const MembersPage = lazy(() => import('./pages/MembersPage'));
 const InvitePage = lazy(() => import('./pages/InvitePage'));

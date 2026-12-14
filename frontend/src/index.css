@@ -4701,19 +4701,22 @@ html:has(.ld) { scroll-behavior: smooth; scroll-padding-top: 80px; scrollbar-col
 .ld-bar i { display: block; height: 100%; background: var(--ld-text); border-radius: 9px; }
 .ld-card--done strong { color: var(--ld-text-caption); text-decoration: line-through; }
 .ld-card--moving { position: relative; z-index: 2; animation: ldMove 7s var(--ease-out) infinite; }
-.ld-bar-fill { width: 60%; animation: ldFill 7s var(--ease-out) infinite; }
+.ld-bar-fill { width: 100%; transform: scaleX(.6); transform-origin: left center; animation: ldFill 7s var(--ease-out) infinite; }
 .ld-slot, .ld-landing { height: 86px; border-radius: 10px; }
 .ld-landing { border: 1.5px dashed transparent; animation: ldLanding 7s ease infinite; }
 @keyframes ldMove {
-  0%, 22%   { transform: none; box-shadow: 0 1px 2px rgba(60,40,20,.05); }
-  30%       { transform: translateY(-4px) rotate(2deg) scale(1.03); box-shadow: 0 18px 30px -14px rgba(60,40,20,.35); }
-  52%       { transform: translate(calc(100% + 30px), 90px) rotate(2deg) scale(1.03); box-shadow: 0 18px 30px -14px rgba(60,40,20,.35); }
-  60%, 88%  { transform: translate(calc(100% + 30px), 94px); box-shadow: 0 1px 2px rgba(60,40,20,.05); opacity: 1; }
+  0%, 22%   { transform: none; }
+  30%       { transform: translateY(-4px) rotate(2deg) scale(1.03); }
+  52%       { transform: translate(calc(100% + 30px), 90px) rotate(2deg) scale(1.03); }
+  60%, 88%  { transform: translate(calc(100% + 30px), 94px); opacity: 1; }
   94%       { transform: translate(calc(100% + 30px), 94px); opacity: 0; }
   95%       { transform: none; opacity: 0; }
   100%      { transform: none; opacity: 1; }
 }
-@keyframes ldFill { 0%, 52% { width: 60%; } 64%, 92% { width: 100%; } 100% { width: 60%; } }
+@keyframes ldFill { 0%, 52% { transform: scaleX(.6); } 64%, 92% { transform: scaleX(1); } 100% { transform: scaleX(.6); } }
+/* the lifted shadow fades on its own layer, so the moving card never repaints */
+.ld-card--moving::after { content: ''; position: absolute; inset: 0; border-radius: inherit; pointer-events: none; box-shadow: 0 18px 30px -14px rgba(60,40,20,.35); opacity: 0; animation: ldLift 7s var(--ease-out) infinite; }
+@keyframes ldLift { 0%, 22% { opacity: 0; } 30%, 52% { opacity: 1; } 60%, 100% { opacity: 0; } }
 @keyframes ldLanding { 0%, 24% { border-color: transparent; } 30%, 52% { border-color: color-mix(in srgb, var(--ld-accent) 55%, transparent); background: var(--ld-accent-tint); } 58%, 100% { border-color: transparent; background: transparent; } }
 /* floating badges sit on the window's outer edge, clear of card text */
 .ld-float { position: absolute; z-index: 3; display: inline-flex; align-items: center; gap: 6px; font-size: 12px; font-weight: 650; padding: 7px 11px; border-radius: 10px;
@@ -4845,7 +4848,7 @@ html:has(.ld) { scroll-behavior: smooth; scroll-padding-top: 80px; scrollbar-col
   .ld-card { padding: 7px 8px; }
   .ld-card strong { font-size: 11px; } .ld-chip { display: none; }
   .ld-card--moving, .ld-landing { animation: none; }
-  .ld-bar-fill { animation: none; }
+  .ld-bar-fill, .ld-card--moving::after { animation: none; }
   .ld-float { font-size: 11px; padding: 6px 9px; }
   .ld-float--a { left: 10px; } .ld-float--b { right: 10px; }
   .ld-hero-cta .ld-btn--lg { flex: 1 1 auto; }
@@ -4895,7 +4898,7 @@ html:has(.ld) { scroll-behavior: smooth; scroll-padding-top: 80px; scrollbar-col
 .ld-stage-wrap { margin-top: 56px; animation: ldUp .9s .18s var(--ease-out) both; }
 .ld-stage { position: relative; border-radius: 28px; overflow: hidden; padding: 56px 56px 0; border: 1px solid var(--ld-border); box-shadow: var(--ld-shadow-window); isolation: isolate; }
 .ld-stage-art { position: absolute; inset: 0; z-index: -1; background: linear-gradient(180deg, #F6DCC4 0%, #F8E8D9 38%, #EFE3CF 62%, #DCD6C2 100%); }
-.ld-stage-art::after { content: ''; position: absolute; inset: 0; opacity: .35; mix-blend-mode: multiply;
+.ld-stage-art::after { content: ''; position: absolute; inset: 0; opacity: .28;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='160' height='160'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .45  0 0 0 0 .38  0 0 0 0 .3  0 0 0 .35 0'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
 .ld-stage-art i { position: absolute; display: block; border-radius: 50%; }
 .ld-stage-art .sun { width: 220px; height: 220px; right: 12%; top: 6%; background: radial-gradient(circle, rgba(255,186,120,.9), rgba(255,154,77,.0) 70%); }
