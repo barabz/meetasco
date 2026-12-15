@@ -1,8 +1,9 @@
 import { lazy, Suspense } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import Loader from './components/Loader';
+import Splash from './components/Splash';
 
 // Every page loads only when opened, so the first visit downloads just the page being shown.
 const LoginPage = lazy(() => import('./pages/LoginPage'));
@@ -35,7 +36,12 @@ function AdminRoute({ children }: { children: React.ReactNode }) {
 
 function AppRoutes() {
   const { isAuthenticated } = useAuth();
+  const { pathname } = useLocation();
+  // the splash sits outside Suspense so it shows at once and covers the landing page's code loading
+  const landing = pathname === '/welcome' || (pathname === '/' && !isAuthenticated);
   return (
+    <>
+    {landing && <Splash />}
     <Suspense fallback={<Loader size="lg" label="Loading" className="loading-state" />}>
     <Routes>
       <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <LoginPage />} />
@@ -55,6 +61,7 @@ function AppRoutes() {
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
     </Suspense>
+    </>
   );
 }
 

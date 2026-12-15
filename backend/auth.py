@@ -8,7 +8,15 @@ from sqlalchemy.orm import Session
 from database import get_db
 import models
 
-SECRET_KEY = "taskboard-secret-key-fsudolab-2024-change-in-production"
+import os, secrets
+
+# The key that signs every login token. It must come from the environment: the old hard-coded value is in
+# git history, so anyone with the repository could forge a login with it.
+SECRET_KEY = (os.getenv("SECRET_KEY") or "").strip()
+if not SECRET_KEY:
+    if os.getenv("VERCEL"):
+        raise RuntimeError("SECRET_KEY is not set. Add a long random value in Vercel's Environment Variables.")
+    SECRET_KEY = secrets.token_urlsafe(48)   # local only: everyone is signed out when the API restarts
 ALGORITHM = "HS256"
 ACCESS_TOKEN_EXPIRE_MINUTES = 60 * 24 * 7  # 7 days for local testing
 

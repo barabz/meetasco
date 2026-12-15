@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { Link } from 'react-router-dom';
 import {
-  ArrowRight, Columns3, ListChecks, CalendarDays, ShieldCheck, Zap, Images, Check, RotateCcw,
-  Plus, Moon, Sun, ChevronDown, Infinity as InfinityIcon, Table2, Link2, Copy, Bell, Home, Users,
-  FileText, Flag, Paperclip, MessageSquare, Sparkles,
+  Columns3, ListChecks, CalendarDays, ShieldCheck, Zap, Images, Check, RotateCcw, Plus, Moon, Sun, ChevronDown, Infinity as InfinityIcon, Table2, Link2, Copy, Bell, Home, Users, Sparkles,
 } from 'lucide-react';
 import Logo from '../components/Logo';
+import '../landing.css';
 import { useTheme } from '../context/ThemeContext';
 
 /** Fades children up once when they scroll into view (reduced motion handled in CSS). */
@@ -22,13 +21,160 @@ function Reveal({ children, delay = 0, className = '' }: { children: ReactNode; 
   return <div ref={ref} className={`ld-reveal${shown ? ' is-in' : ''} ${className}`} style={{ transitionDelay: `${delay}ms` }}>{children}</div>;
 }
 
-const YEAR = new Date().getFullYear();
-
-const CAPABILITIES = [
-  { icon: Columns3, label: 'Kanban' }, { icon: Table2, label: 'Table view' }, { icon: CalendarDays, label: 'Calendar' },
-  { icon: ListChecks, label: 'QA checklists' }, { icon: RotateCcw, label: 'Revisions' }, { icon: Zap, label: 'Live updates' },
-  { icon: ShieldCheck, label: 'Roles & permissions' }, { icon: Images, label: 'Files & media' }, { icon: FileText, label: 'Word & PDF export' },
+type HeroCard = { id: string; title: string; chip?: [string, string]; pct: number; due: string };
+const HERO_CARDS: Record<string, HeroCard> = {
+  moodboard: { id: 'moodboard', title: 'Moodboard for refresh', chip: ['pink', 'Design'], pct: 0, due: 'Dec 18' },
+  notes: { id: 'notes', title: 'Write release notes', pct: 30, due: 'Dec 20' },
+  staging: { id: 'staging', title: 'Set up staging', chip: ['amber', 'Backend'], pct: 25, due: 'Dec 14' },
+  hero: { id: 'hero', title: 'Homepage hero', chip: ['blue', 'Frontend'], pct: 60, due: 'Tomorrow' },
+  kickoff: { id: 'kickoff', title: 'Kick-off & brief', pct: 100, due: 'Completed' },
+};
+const HERO_COLS = [
+  { key: 'backlog', title: 'Backlog', dot: 'c1', ids: ['moodboard', 'notes'] },
+  { key: 'todo', title: 'To do', dot: 'c2', ids: ['staging'] },
+  { key: 'doing', title: 'In progress', dot: 'c4', ids: ['hero'] },
+  { key: 'done', title: 'Done', dot: 'c3', ids: ['kickoff'] },
 ];
+
+/** The hero's demo board: cards can be dragged between lists with a mouse or pen. */
+function HeroBoard({ onMove }: { onMove: (text: string) => void }) {
+  const [cols, setCols] = useState(HERO_COLS);
+  const [drag, setDrag] = useState<{ id: string; x0: number; y0: number; dx: number; dy: number; over: string | null } | null>(null);
+  // elementsFromPoint, not elementFromPoint: the dragged card sits under the pointer
+  const colAt = (x: number, y: number) => (document.elementsFromPoint(x, y).find((el) => el instanceof HTMLElement && el.dataset.col) as HTMLElement | undefined)?.dataset.col ?? null;
+
+  const drop = () => {
+    if (!drag) return;
+    const to = drag.over, from = cols.find((c) => c.ids.includes(drag.id))!;
+    setDrag(null);
+    if (!to || to === from.key) return;
+    setCols((cs) => cs.map((c) => ({ ...c, ids: c.key === to ? [drag.id, ...c.ids.filter((i) => i !== drag.id)] : c.ids.filter((i) => i !== drag.id) })));
+    onMove(`${HERO_CARDS[drag.id].title} to ${cols.find((c) => c.key === to)!.title}`);
+  };
+
+  return (
+    <div className="ld-board ld-board--4">
+      {cols.map((col) => (
+        <div key={col.key} data-col={col.key} className={`ld-col${drag?.over === col.key ? ' is-over' : ''}`}>
+          <div className="ld-col-head"><b className={col.dot} />{col.title} <em>{col.ids.length}</em></div>
+          {col.ids.map((id) => {
+            const c = HERO_CARDS[id], done = col.key === 'done', d = drag?.id === id ? drag : null;
+            return (
+              <div
+                key={id}
+                className={`ld-card${done ? ' ld-card--done' : ''}${d ? ' is-dragging' : ''}`}
+                style={d ? { transform: `translate(${d.dx}px, ${d.dy}px) rotate(2deg)` } : undefined}
+                onPointerDown={(e) => { if (e.pointerType === 'touch') return; e.currentTarget.setPointerCapture(e.pointerId); setDrag({ id, x0: e.clientX, y0: e.clientY, dx: 0, dy: 0, over: col.key }); }}
+                onPointerMove={(e) => d && setDrag({ ...d, dx: e.clientX - d.x0, dy: e.clientY - d.y0, over: colAt(e.clientX, e.clientY) })}
+                onPointerUp={drop}
+                onPointerCancel={() => setDrag(null)}
+              >
+                {c.chip && <span className={`ld-chip ld-chip--${c.chip[0]}`}>{c.chip[1]}</span>}
+                <strong>{c.title}</strong>
+                <div className="ld-bar"><i style={{ width: `${done ? 100 : c.pct}%` }} /></div>
+                <small>{done ? 'Completed' : c.due}</small>
+              </div>
+            );
+          })}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+const STAGES = [
+  { list: 'Backlog', title: 'Write it down.', text: 'Every piece of work starts as a card. Add it in a second and sort it out later.' },
+  { list: 'To do', title: 'Give it an owner and a date.', text: 'Labels, priority, the due date and the people on it show on the card, so nobody has to open it to know.' },
+  { list: 'In progress', title: 'Tick it off as you go.', text: 'Write the acceptance criteria as a checklist. The card fills up as each box is ticked.' },
+  { list: 'Done', title: 'Check it before it ships.', text: 'QA ticks what passes and opens a revision for what doesn’t. When every check passes, the card moves to Done and the whole team sees it.' },
+];
+const STORY_FILLER: Record<number, string[]> = { 0: ['Audit the old site', 'Pick a photographer'], 1: ['Set up staging'], 2: ['Pricing page copy'], 3: ['Kick-off & brief', 'Moodboard'] };
+
+/** Scroll-driven story: the section pins while one card travels across the four lists. */
+function Story() {
+  const sectionRef = useRef<HTMLElement>(null);
+  const boardRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDivElement>(null);
+  const [stage, setStage] = useState(0);
+
+  useEffect(() => {
+    let raf = 0;
+    const smooth = (f: number) => { const t = Math.min(1, Math.max(0, (f - 0.3) / 0.4)); return t * t * (3 - 2 * t); };
+    const update = () => {
+      raf = 0;
+      const sec = sectionRef.current, board = boardRef.current, card = cardRef.current;
+      if (!sec || !board || !card) return;
+      const total = sec.offsetHeight - window.innerHeight;
+      const p = Math.min(1, Math.max(0, -sec.getBoundingClientRect().top / total)) * 3.4;   // 0..3.4: the last stage holds a little longer
+      const i = Math.min(3, Math.floor(p)), f = i === 3 ? 0 : smooth(p - i);
+      const cols = board.querySelectorAll<HTMLElement>('.sty-col');
+      const x = cols[i].offsetLeft + ((cols[Math.min(3, i + 1)].offsetLeft - cols[i].offsetLeft) * f);
+      card.style.transform = `translate3d(${x}px, 0, 0) rotate(${Math.sin(f * Math.PI) * 4}deg)`;
+      // on narrow screens the board is wider than its frame: slide it so the card stays in view
+      const frame = board.parentElement!, room = board.scrollWidth - frame.clientWidth;
+      board.style.transform = room > 0 ? `translate3d(${-Math.min(room, Math.max(0, x - (frame.clientWidth - card.offsetWidth) / 2))}px, 0, 0)` : '';
+      setStage(Math.min(3, Math.floor(p + 0.5)));
+    };
+    const onScroll = () => { if (!raf) raf = requestAnimationFrame(update); };
+    update();
+    window.addEventListener('scroll', onScroll, { passive: true });
+    window.addEventListener('resize', onScroll);
+    return () => { window.removeEventListener('scroll', onScroll); window.removeEventListener('resize', onScroll); cancelAnimationFrame(raf); };
+  }, []);
+
+  return (
+    <section id="qa" ref={sectionRef} className="sty" aria-label="How a card moves from Backlog to Done">
+      <div className="sty-pin">
+        <div className="ld-wrap sty-grid">
+          <div className="sty-copy">
+            <ol className="sty-steps">
+              {STAGES.map((st, n) => <li key={st.list} className={n === stage ? 'is-on' : n < stage ? 'is-past' : ''}>{st.list}</li>)}
+            </ol>
+            <div className="sty-texts">
+              {STAGES.map((st, n) => (
+                <div key={st.list} className={`sty-text${n === stage ? ' is-on' : ''}`} aria-hidden={n !== stage}>
+                  <h2>{st.title}</h2>
+                  <p>{st.text}</p>
+                </div>
+              ))}
+            </div>
+          </div>
+
+          <div className="sty-frame" aria-hidden="true">
+            <div className="sty-board" ref={boardRef}>
+              {STAGES.map((st, n) => (
+                <div key={st.list} className={`sty-col${n === stage ? ' is-on' : ''}`}>
+                  <div className="ld-col-head"><b className={['c1', 'c2', 'c4', 'c3'][n]} />{st.list} <em>{STORY_FILLER[n].length + (n === stage ? 1 : 0)}</em></div>
+                  <div className="sty-slot" />
+                  {STORY_FILLER[n].map((t) => <div key={t} className={`sty-filler${n === 3 ? ' is-done' : ''}`}>{t}</div>)}
+                </div>
+              ))}
+              <div className="sty-card" ref={cardRef} data-stage={stage}>
+                <div className="sty-chips"><span className="ld-chip ld-chip--blue">Frontend</span><span className="ld-chip ld-chip--amber">High</span></div>
+                <strong>Homepage hero</strong>
+                <div className="sty-progress"><i /></div>
+                <div className="sty-meta">
+                  <span className="sty-due">Dec 18</span>
+                  <span className="sty-checks"><ListChecks size={11} /> {stage < 2 ? '0/4' : stage === 2 ? '3/4' : '4/4'}</span>
+                  <span className="sty-ava">J</span>
+                </div>
+              </div>
+            </div>
+            <div className="sty-qa">
+              <div className="ld-pop-head"><ListChecks size={13} /> Acceptance criteria <em>4/4</em></div>
+              {['Hero copy approved', 'Loads under 1s', 'Mobile spacing', 'Links checked'].map((t) => (
+                <div key={t} className="ld-pop-row on"><span className="ld-box"><Check size={10} strokeWidth={3} /></span>{t}</div>
+              ))}
+            </div>
+            <div className="sty-toast"><Bell size={13} /><span><b>Jane</b> moved <b>Homepage hero</b> to Done</span></div>
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+const YEAR = new Date().getFullYear();
 
 const FEATURES = [
   { icon: Columns3, title: 'Kanban and table views', text: 'Drag cards between lists, or switch to a sortable table when you need the whole picture.' },
@@ -52,6 +198,7 @@ export default function LandingPage() {
   const { theme, toggleTheme } = useTheme();
   const [scrolled, setScrolled] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(0);
+  const [moved, setMoved] = useState('');
 
   useEffect(() => {
     const onScroll = () => setScrolled(window.scrollY > 8);
@@ -85,19 +232,18 @@ export default function LandingPage() {
         {/* ── Hero ── */}
         <section className="ld-hero ld-hero--center">
           <div className="ld-wrap ld-hero-copy">
-            <a href="#qa" className="ld-news"><span>New</span> QA revisions with Word &amp; PDF export <ArrowRight size={13} /></a>
-            <h1>Plan the work.<br /><span>Move it forward.</span></h1>
+            <h1>Plan the work.<br />Move it forward.</h1>
             <p className="ld-lead">One calm place for lists, cards, deadlines and QA checks, so everyone knows what’s next and what’s done.</p>
             <div className="ld-hero-cta">
               <a href="#how" className="ld-btn ld-btn--secondary ld-btn--lg">How it works</a>
-              <Link to="/login?mode=register" className="ld-btn ld-btn--primary ld-btn--lg">Start for free <ArrowRight size={16} /></Link>
+              <Link to="/login?mode=register" className="ld-btn ld-btn--primary ld-btn--lg">Start for free</Link>
             </div>
-            <p className="ld-meta"><span>Free for up to 20 collaborators</span><i /><span>No card needed</span><i /><span>Works in your browser</span></p>
+            <p className="ld-meta">Free for up to 20 people on a board.</p>
           </div>
 
           {/* Product showcase on a painted backdrop */}
           <div className="ld-wrap ld-stage-wrap">
-            <div className="ld-stage" aria-hidden="true">
+            <div className="ld-stage">
               <div className="ld-stage-art"><i className="h1" /><i className="h2" /><i className="h3" /><i className="sun" /></div>
 
               <div className="ld-app">
@@ -112,27 +258,7 @@ export default function LandingPage() {
                     <span className="ld-app-avatars"><i style={{ background: '#7c5cff' }}>J</i><i style={{ background: '#2f6fe4' }}>A</i><i style={{ background: '#15834a' }}>M</i></span>
                     <span className="ld-app-add"><Plus size={11} /> Add task</span>
                   </div>
-                  <div className="ld-board ld-board--4">
-                    <div className="ld-col">
-                      <div className="ld-col-head"><b className="c1" />Backlog <em>2</em></div>
-                      <div className="ld-card"><span className="ld-chip ld-chip--pink">Design</span><strong>Moodboard for refresh</strong><div className="ld-bar"><i style={{ width: '0%' }} /></div><small>Dec 18</small></div>
-                      <div className="ld-card"><strong>Write release notes</strong><div className="ld-bar"><i style={{ width: '30%' }} /></div><small>Dec 20</small></div>
-                    </div>
-                    <div className="ld-col">
-                      <div className="ld-col-head"><b className="c2" />To do <em>1</em></div>
-                      <div className="ld-card"><span className="ld-chip ld-chip--amber">Backend</span><strong>Set up staging</strong><div className="ld-bar"><i style={{ width: '25%' }} /></div><small>Dec 14</small></div>
-                    </div>
-                    <div className="ld-col">
-                      <div className="ld-col-head"><b className="c4" />In progress <em>1</em></div>
-                      <div className="ld-card ld-card--moving"><span className="ld-chip ld-chip--blue">Frontend</span><strong>Homepage hero</strong><div className="ld-bar"><i className="ld-bar-fill" /></div><small>Tomorrow</small></div>
-                      <div className="ld-slot" />
-                    </div>
-                    <div className="ld-col">
-                      <div className="ld-col-head"><b className="c3" />Done <em>1</em></div>
-                      <div className="ld-card ld-card--done"><strong>Kick-off &amp; brief</strong><div className="ld-bar"><i style={{ width: '100%' }} /></div><small>Completed</small></div>
-                      <div className="ld-landing" />
-                    </div>
-                  </div>
+                  <HeroBoard onMove={setMoved} />
                 </div>
               </div>
 
@@ -142,16 +268,8 @@ export default function LandingPage() {
                 <div className="ld-pop-row on"><span className="ld-box"><Check size={10} strokeWidth={3} /></span>Loads under 1s</div>
                 <div className="ld-pop-row rev"><span className="ld-box" />Mobile spacing <b><RotateCcw size={9} /> Revision</b></div>
               </div>
-              <div className="ld-pop ld-pop--toast"><Bell size={13} /><span><b>Jane</b> moved <b>Homepage hero</b> to Done</span></div>
+              <div className="ld-pop ld-pop--toast" key={moved}><Bell size={13} /><span>{moved ? <>You moved <b>{moved}</b></> : 'Drag a card to another list'}</span></div>
             </div>
-          </div>
-        </section>
-
-        {/* ── Capability strip ── */}
-        <section className="ld-strip" aria-label="What’s included">
-          <div className="ld-wrap">
-            <p>Everything a small team needs, in one board</p>
-            <ul>{CAPABILITIES.map((c) => <li key={c.label}><c.icon size={15} /> {c.label}</li>)}</ul>
           </div>
         </section>
 
@@ -159,7 +277,7 @@ export default function LandingPage() {
         <section id="how" className="ld-section">
           <div className="ld-wrap">
             <Reveal className="ld-head ld-head--center">
-              <h2>From idea to done, <span>in three steps.</span></h2>
+              <h2>From idea to done in three steps.</h2>
             </Reveal>
             <Reveal>
               <div className="ld-panel">
@@ -174,7 +292,6 @@ export default function LandingPage() {
                   </div>
                   <h3>Create a board</h3>
                   <p>Name it, pick a colour and add your lists. Default priorities are ready to go.</p>
-                  <ul className="ld-checks"><li><Check size={14} /> Unlimited boards</li><li><Check size={14} /> Labels and priorities</li><li><Check size={14} /> Kanban or table</li></ul>
                 </article>
                 <article className="ld-panel-col">
                   <div className="ld-illu">
@@ -189,7 +306,6 @@ export default function LandingPage() {
                   </div>
                   <h3>Invite your team</h3>
                   <p>Share a link. Links are unlimited, and you decide who may create them.</p>
-                  <ul className="ld-checks"><li><Check size={14} /> Unlimited invite links</li><li><Check size={14} /> Owner, admin and member roles</li><li><Check size={14} /> Changes show up live</li></ul>
                 </article>
                 <article className="ld-panel-col">
                   <div className="ld-illu">
@@ -202,72 +318,21 @@ export default function LandingPage() {
                   </div>
                   <h3>Ship and check</h3>
                   <p>Move work across the board and let QA tick off the acceptance criteria.</p>
-                  <ul className="ld-checks"><li><Check size={14} /> Checklists in the description</li><li><Check size={14} /> Revisions with history</li><li><Check size={14} /> Progress on every card</li></ul>
                 </article>
               </div>
             </Reveal>
           </div>
         </section>
 
-        {/* ── Row: card detail ── */}
-        <section className="ld-section ld-section--alt">
-          <div className="ld-wrap ld-split">
-            <Reveal>
-              <h2>Every card, at a glance.<br /><span>Labels, priority, due date, checks and people, without opening it.</span></h2>
-              <ul className="ld-ticks">
-                <li><Check size={15} /> Overdue and due-today dates stand out</li>
-                <li><Check size={15} /> Progress counts every checkbox</li>
-                <li><Check size={15} /> Filter by person, label, priority or date</li>
-              </ul>
-            </Reveal>
-            <Reveal delay={120}>
-              <div className="ld-cards-fan" aria-hidden="true">
-                <div className="ld-bigcard back"><strong>Set up staging</strong><small>Backlog</small></div>
-                <div className="ld-bigcard mid"><strong>Write release notes</strong><small>To do</small></div>
-                <div className="ld-bigcard front">
-                  <div className="ld-bigcard-top"><span className="ld-chip ld-chip--pink"><Flag size={9} /> High</span><span className="ld-chip ld-chip--blue">Frontend</span></div>
-                  <strong>Homepage hero</strong>
-                  <p>New headline, product shot and two calls to action.</p>
-                  <div className="ld-bar"><i style={{ width: '66%' }} /></div>
-                  <div className="ld-bigcard-foot"><span>66% complete</span><span className="ld-due"><CalendarDays size={11} /> Tomorrow</span><span><Paperclip size={11} /> 3</span><span><MessageSquare size={11} /> 5</span><span className="ld-avs sm"><i style={{ background: '#7c5cff' }}>J</i><i style={{ background: '#2f6fe4' }}>A</i></span></div>
-                </div>
-              </div>
-            </Reveal>
-          </div>
-        </section>
-
-        {/* ── QA band (deep pine) ── */}
-        <section id="qa" className="ld-section ld-section--pine" aria-label="Built for QA">
-          <div className="ld-wrap ld-split">
-            <Reveal>
-              <h2>Review work without the back-and-forth.</h2>
-              <p className="ld-lead">Write acceptance criteria as a checklist in the card. QA ticks what passes and opens a revision on what doesn’t, with its own notes and checks. Export the history to Word or PDF when you need a record.</p>
-              <ul className="ld-ticks">
-                <li><Check size={15} /> Type <kbd>[]</kbd> + space to add a checkbox</li>
-                <li><Check size={15} /> Red badge until every revision check passes</li>
-                <li><Check size={15} /> One-click export to Word or PDF</li>
-              </ul>
-            </Reveal>
-            <Reveal delay={120}>
-              <div className="ld-qa" aria-hidden="true">
-                <div className="ld-qa-head"><span>Acceptance criteria</span><em>2/4 checked</em></div>
-                <div className="ld-qa-bar"><i /></div>
-                <div className="ld-qa-row is-on"><span className="ld-box"><Check size={11} strokeWidth={3} /></span>Queries are optimised</div>
-                <div className="ld-qa-row is-rev"><span className="ld-box" />Duplicate requests removed <b><RotateCcw size={10} /> Revision</b></div>
-                <div className="ld-qa-sub"><span className="ld-box ld-box--sm ld-tick" />Reuse the cached board list</div>
-                <div className="ld-qa-row is-on"><span className="ld-box"><Check size={11} strokeWidth={3} /></span>Pages load faster</div>
-                <div className="ld-qa-row"><span className="ld-box" />No untyped data</div>
-                <div className="ld-qa-export"><FileText size={13} /> Export <span>Word</span><span>PDF</span></div>
-              </div>
-            </Reveal>
-          </div>
-        </section>
+        {/* ── Scroll story: one card's trip from Backlog to Done ── */}
+        <Story />
 
         {/* ── Row: calendar ── */}
         <section className="ld-section">
           <div className="ld-wrap ld-split ld-split--flip">
             <Reveal>
-              <h2>Plan by date.<br /><span>See what’s due across every board, in one calendar.</span></h2>
+              <h2>Plan by date.</h2>
+              <p className="ld-h2-sub">See what’s due across every board, in one calendar.</p>
               <ul className="ld-ticks">
                 <li><Check size={15} /> Every board’s deadlines in one view</li>
                 <li><Check size={15} /> Up next list on your home page</li>
@@ -296,7 +361,7 @@ export default function LandingPage() {
         <section id="features" className="ld-section ld-section--alt">
           <div className="ld-wrap">
             <Reveal className="ld-head">
-              <h2>Everything a small team needs.<br /><span>Nothing it doesn’t.</span></h2>
+              <h2>Everything a small team needs.</h2>
             </Reveal>
             <div className="ld-flist">
               {FEATURES.map((f, i) => (
@@ -316,7 +381,7 @@ export default function LandingPage() {
         <section className="ld-section ld-statement">
           <div className="ld-wrap">
             <Reveal>
-              <p>Busy boards make busy minds. <span>meetasco keeps the work visible and the noise out, so your team can spend the day doing the work instead of chasing it.</span></p>
+              <p>Busy boards make busy minds. meetasco keeps the work visible and the noise out, so your team can spend the day doing the work instead of chasing it.</p>
             </Reveal>
           </div>
         </section>
@@ -325,7 +390,7 @@ export default function LandingPage() {
         <section id="pricing" className="ld-section ld-section--alt">
           <div className="ld-wrap">
             <Reveal className="ld-head ld-head--center">
-              <h2>Free to start. <span>Pay only for room.</span></h2>
+              <h2>Free to start. Pay only for room.</h2>
             </Reveal>
             <div className="ld-prices">
               <Reveal>
@@ -349,7 +414,7 @@ export default function LandingPage() {
                     <li><InfinityIcon size={15} /> Unlimited collaborators on boards you own</li>
                     <li><Check size={15} /> No auto-renew. Top up when you need it</li>
                   </ul>
-                  <Link to="/login?mode=register" className="ld-btn ld-btn--primary ld-btn--block">Get started <ArrowRight size={15} /></Link>
+                  <Link to="/login?mode=register" className="ld-btn ld-btn--primary ld-btn--block">Get started</Link>
                 </div>
               </Reveal>
             </div>
@@ -360,7 +425,7 @@ export default function LandingPage() {
         <section id="faq" className="ld-section">
           <div className="ld-wrap ld-faq-wrap">
             <Reveal className="ld-head">
-              <h2>Questions, <span>answered.</span></h2>
+              <h2>Questions</h2>
             </Reveal>
             <div className="ld-faq">
               {FAQ.map((f, i) => {

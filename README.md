@@ -125,7 +125,8 @@ Put these in `backend/.env` locally, and in **Vercel → Settings → Environmen
 | Name | Needed | What it is |
 |---|---|---|
 | `DATABASE_URL` | yes | Postgres URL, starting with `postgresql+psycopg://`. On Vercel use Supabase's **transaction pooler** address (port **6543**). |
-| `SECRET_KEY` | yes | Long random string used to sign sign-in tokens. Use a different one in production. |
+| `SECRET_KEY` | yes | Long random string used to sign sign-in tokens. Use a different one in production. Generate one with `python -c "import secrets;print(secrets.token_urlsafe(48))"`. The API won't start on Vercel without it. |
+| `ALLOWED_ORIGINS` | no | Comma-separated sites allowed to call the API from a browser. Defaults to `APP_URL`, then `http://localhost:5173`. |
 | `ACCESS_TOKEN_EXPIRE_MINUTES` | no | How long sign-ins last (default 1440 = 1 day). |
 | `SUPABASE_URL` | on Vercel | `https://<project>.supabase.co`, for file uploads. |
 | `SUPABASE_SERVICE_KEY` | on Vercel | Supabase **secret** key (server only, never in frontend code). |

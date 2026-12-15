@@ -22,6 +22,7 @@ import FeedbackTab from './admin/FeedbackTab';
 import BackupsTab from './admin/BackupsTab';
 import OverviewTab from './admin/OverviewTab';
 import Loader from '../components/Loader';
+import '../admin.css';
 
 type Tab = AdminTab;
 
