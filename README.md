@@ -44,7 +44,7 @@ A calm, Trello-style project board for teams: boards, lists and cards with deadl
 | Backend | Python, FastAPI, SQLAlchemy 2, psycopg 3, JWT auth (python-jose), bcrypt |
 | Database | PostgreSQL on Supabase |
 | File storage | Supabase Storage (private `uploads` bucket); local `backend/uploads/` when not configured |
-| Hosting | Vercel (Services: Vite frontend + FastAPI backend), region `sin1` |
+| Hosting | Vercel (Services: Vite frontend + FastAPI backend), region `hnd1` (Tokyo, same as the Supabase database) |
 
 ---
 
