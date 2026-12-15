@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown, CircleHelp } from 'lucide-react';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown, CircleHelp, MoreHorizontal } from 'lucide-react';
 import type { Board, Card, List, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import ListSettingsModal from '../components/ListSettingsModal';
 import { whenSaved } from '../utils/saveQueue';
@@ -540,6 +540,17 @@ export default function BoardDetailPage() {
     setBoard((prev) => (prev && prev.id === next.id ? next : prev));
   };
 
+  // the board's tools live in one labelled menu instead of a row of unlabelled icons
+  const [moreOpen, setMoreOpen] = useState(false);
+  const moreRef = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!moreOpen) return;
+    const away = (e: MouseEvent) => { if (!moreRef.current?.contains(e.target as Node)) setMoreOpen(false); };
+    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setMoreOpen(false); };
+    document.addEventListener('mousedown', away); document.addEventListener('keydown', esc);
+    return () => { document.removeEventListener('mousedown', away); document.removeEventListener('keydown', esc); };
+  }, [moreOpen]);
+
   const openTool = async (t: 'priorities' | 'activity' | 'archive' | 'media' | 'roles' | 'duplicates' | 'workload') => {
     const next = tool === t ? null : t;
     setTool(next);
@@ -705,7 +716,7 @@ export default function BoardDetailPage() {
             <div className="board-tool-group" role="toolbar" aria-label="Board tools">
             {!isDemoViewer && (<>
             {/* Invite panel */}
-            <div className="board-header-action" ref={inviteRef}>
+            <div className="board-header-action board-invite" ref={inviteRef}>
               <button
                 className={`board-members-link${invitePanelOpen ? ' board-members-link--active' : ''}`}
                 onClick={openInvitePanel}
@@ -936,6 +947,31 @@ export default function BoardDetailPage() {
                 <ArchiveX size={16} /><span className="sr-only">Archive board</span>
               </button>
             )}
+            <div className="board-more" ref={moreRef}>
+              <button className={`board-members-link${moreOpen ? ' board-members-link--active' : ''}`} onClick={() => setMoreOpen((o) => !o)} aria-haspopup="menu" aria-expanded={moreOpen} title="Board tools">
+                <MoreHorizontal size={16} /><span className="sr-only">Board tools</span>
+                {dups.length > 0 && <b className="tool-badge">{dups.length}</b>}
+              </button>
+              {moreOpen && (
+                <div className="board-more-menu" role="menu">
+                  {([
+                    ['Board tour', CircleHelp, () => { setTool(null); setTour(isOwner || userPerms.can_add_list ? 'owner' : 'member'); }],
+                    ['Priorities', Flag, () => openTool('priorities')],
+                    ['Activity', History, () => openTool('activity')],
+                    ['Media & files', Images, () => openTool('media')],
+                    ['Archived items', Archive, () => openTool('archive')],
+                    ['Team workload', Gauge, () => openTool('workload')],
+                    [`Possible duplicates${dups.length ? ` (${dups.length})` : ''}`, GitMerge, () => openTool('duplicates')],
+                    ['Roles & people', UserCog, () => openTool('roles')],
+                    ...(isOwner ? [['Permissions', Settings, () => setPermsPanelOpen(true)], ['Archive this board', ArchiveX, archiveBoard]] : []),
+                  ] as [string, typeof Flag, () => void][]).map(([label, Icon, run]) => (
+                    <button key={label} role="menuitem" className={label === 'Archive this board' ? 'is-danger' : ''} onClick={() => { setMoreOpen(false); run(); }}>
+                      <Icon size={15} aria-hidden="true" /> {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </div>
             </div>
           </div>
           <div className="board-controls">

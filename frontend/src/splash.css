@@ -1,0 +1,37 @@
+/* ── Opening splash (Splash.tsx): board fills, a card is dragged to Done, wordmark sets, screen lifts ── */
+.splash { position: fixed; inset: 0; z-index: 9999; display: grid; place-items: center; background: var(--ld-bg, #f7f6f2); color: var(--ld-text, #141311); }
+.splash.is-leaving { animation: spLift .7s cubic-bezier(.7, 0, .2, 1) forwards; }
+@keyframes spLift { to { transform: translateY(-100%); border-radius: 0 0 48px 48px; } }
+.sp-board { grid-area: 1 / 1; position: relative; scale: 1.9; display: flex; gap: 14px; animation: spBoardOut .35s cubic-bezier(.6, 0, .3, 1) 1.4s forwards; }
+.sp-col { position: relative; width: 86px; box-sizing: border-box; padding: 8px; border-radius: 12px; display: flex; flex-direction: column; gap: 6px; min-height: 132px;
+  background: color-mix(in srgb, currentColor 5%, transparent); opacity: 0; animation: spIn .4s var(--ease-out) calc(var(--c) * 80ms) forwards; }
+.sp-head { display: block; height: 6px; width: 50%; border-radius: 3px; background: color-mix(in srgb, currentColor 25%, transparent); margin-bottom: 2px; }
+.sp-card { display: block; height: 22px; border-radius: 6px; background: var(--surface, #fff); box-shadow: 0 1px 2px rgba(0,0,0,.08), 0 0 0 1px rgba(0,0,0,.04);
+  opacity: 0; transform: translateY(-14px); animation: spDrop .38s var(--ease-spring, cubic-bezier(.34,1.56,.64,1)) calc(200ms + var(--k) * 55ms) forwards; }
+.sp-slot { display: block; height: 22px; border-radius: 6px; border: 1.5px dashed color-mix(in srgb, var(--brand, #ff7a1a) 55%, transparent); opacity: 0; animation: spIn .25s ease 0.75s forwards; }
+/* the orange card: lifted from column 1, tilted while carried, dropped into column 3's slot */
+.sp-drag { position: absolute; left: 8px; top: 106px; width: 70px; height: 22px; border-radius: 6px; background: var(--brand, #ff7a1a); box-shadow: 0 1px 2px rgba(0,0,0,.1);
+  opacity: 0; animation: spDrag 1.05s cubic-bezier(.65, 0, .35, 1) .35s forwards; }
+@keyframes spDrag {
+  0% { opacity: 0; transform: translateY(-14px); }
+  18% { opacity: 1; transform: none; }
+  32% { transform: translateY(-6px) rotate(-5deg) scale(1.06); box-shadow: 0 14px 22px -8px rgba(0,0,0,.35); }
+  78% { transform: translate(200px, -40px) rotate(4deg) scale(1.06); box-shadow: 0 14px 22px -8px rgba(0,0,0,.35); }
+  100% { opacity: 1; transform: translate(200px, -28px); box-shadow: 0 1px 2px rgba(0,0,0,.1); }
+}
+@keyframes spIn { to { opacity: 1; } }
+@keyframes spDrop { to { opacity: 1; transform: none; } }
+@keyframes spBoardOut { to { opacity: 0; transform: scale(.86) translateY(-10px); filter: blur(2px); } }
+/* same markup as Logo.tsx so the dot sits on the baseline; clip-path (not overflow) hides the letters below it without moving the baseline */
+.sp-logo { grid-area: 1 / 1; font-size: clamp(44px, 8vw, 84px); }
+.sp-word { clip-path: inset(-1em -1em 0 -1em); }
+.sp-l { display: inline-block; transform: translateY(110%); animation: spRise .55s var(--ease-out) calc(1.7s + var(--i) * 35ms) forwards; }
+.sp-dot { background: var(--ld-text, #141311); transform: translateY(-2.2em); opacity: 0; animation: spDot .6s var(--ease-spring, cubic-bezier(.34,1.56,.64,1)) 2.05s forwards; }
+@keyframes spRise { to { transform: none; } }
+@keyframes spDot { 0% { opacity: 1; transform: translateY(-2.2em); } 60% { transform: translateY(0) scale(1.2, .8); } 100% { opacity: 1; transform: none; } }
+[data-theme="dark"] .sp-card { background: #262522; }
+@media (max-width: 520px) { .sp-board { scale: 1.35; } .sp-col { width: 68px; } .sp-drag { width: 52px; } @keyframes spDrag { 0% { opacity: 0; transform: translateY(-14px); } 18% { opacity: 1; transform: none; } 32% { transform: translateY(-6px) rotate(-5deg) scale(1.06); } 78% { transform: translate(164px, -40px) rotate(4deg) scale(1.06); } 100% { opacity: 1; transform: translate(164px, -28px); } } }
+@media (prefers-reduced-motion: reduce) { .splash { display: none; } }
+/* the splash sits outside the landing page, so it carries the landing colours itself (light and dark) */
+.splash { --ld-bg: #F7F6F2; --ld-text: #141311; }
+[data-theme="dark"] .splash { --ld-bg: #141311; --ld-text: #F7F6F2; }

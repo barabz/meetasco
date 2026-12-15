@@ -61,12 +61,15 @@ export default function KanbanCard({ card, onClick, onPointerDownDrag, isDraggin
         {/* the description line is hidden on cards, but its space is kept so cards keep their rhythm */}
         {preview && <div className="card-desc-space" aria-hidden="true" />}
 
-        <div className="card-progress" aria-hidden="true">
-          <div style={{ width: `${pct}%` }} />
-        </div>
+        {/* progress only means something once the card has checks */}
+        {(checkTotal > 0 || card.is_completed) && (
+          <div className="card-progress" aria-hidden="true">
+            <div style={{ width: `${pct}%` }} />
+          </div>
+        )}
 
         <div className="card-footer">
-          <span className="card-pct">{pct}% complete</span>
+          {(checkTotal > 0 || card.is_completed) && <span className="card-pct">{pct}% complete</span>}
           <div className="card-counts">
             {card.deadline && <DeadlineBadge deadline={card.deadline} completed={card.is_completed} />}
             {!card.deadline && card.start_date && <span title="Start date"><CalendarClock size={12} /></span>}

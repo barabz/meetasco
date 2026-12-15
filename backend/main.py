@@ -36,7 +36,8 @@ async def _remember_method(request, call_next):
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    # only our own site may call the API from a browser (comma-separated list; defaults to the local dev server)
+    allow_origins=[o.strip() for o in (os.getenv("ALLOWED_ORIGINS") or os.getenv("APP_URL") or "http://localhost:5173").split(",") if o.strip()],
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -249,7 +250,7 @@ def _card_or_404(card_id: int, db: Session) -> models.Card:
 
 
 def _broadcast_card(board_id: int, card: models.Card, kind: str = "card_updated"):
-    return manager.broadcast(board_id, {"type": kind, "data": schemas.CardOut.model_validate(card).model_dump(mode="json")})
+    manager.send(board_id, {"type": kind, "data": schemas.CardOut.model_validate(card).model_dump(mode="json")})
 
 
 # ── WebSocket ─────────────────────────────────────────────────────────────────
@@ -291,8 +292,24 @@ async def ws_board(board_id: int, websocket: WebSocket, token: str = Query(None)
 
 
 # ── Auth ──────────────────────────────────────────────────────────────────────
+_signup_hits: dict = {}
+
+
+def _signup_limit(request: Request) -> None:
+    """At most 5 new accounts per hour from one address (stops bots creating accounts in bulk).
+    Counted per server instance, so it's a speed bump rather than a hard wall on Vercel."""
+    import time
+    ip = (request.headers.get("x-forwarded-for") or (request.client.host if request.client else "")).split(",")[0].strip()
+    now = time.monotonic()
+    hits = [t for t in _signup_hits.get(ip, []) if now - t < 3600]
+    if len(hits) >= 5:
+        raise HTTPException(429, "Too many new accounts from this connection. Please try again later.")
+    _signup_hits[ip] = hits + [now]
+
+
 @app.post("/api/auth/register", response_model=schemas.Token)
-def register(user_in: schemas.UserCreate, db: Session = Depends(get_db)):
+def register(user_in: schemas.UserCreate, request: Request, db: Session = Depends(get_db)):
+    _signup_limit(request)
     cfg = sysutil.get_settings(db)
     if not cfg["registration_open"]:
         raise HTTPException(403, "Registration is currently closed. Ask a system admin for access.")
@@ -659,7 +676,7 @@ def get_board(board_id: int, db: Session = Depends(get_db), current_user: models
 
 
 @app.put("/api/boards/{board_id}", response_model=schemas.BoardOut)
-async def update_board(board_id: int, board_in: schemas.BoardUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_board(board_id: int, board_in: schemas.BoardUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     if board.owner_id != current_user.id:
         raise HTTPException(403)
@@ -672,7 +689,7 @@ async def update_board(board_id: int, board_in: schemas.BoardUpdate, db: Session
         _log(db, board_id, current_user, "board.updated", "board", board_id, board.title, "changed " + ", ".join(changed))
     db.commit()
     db.refresh(board)
-    await manager.broadcast(board_id, {"type": "board_updated", "data": schemas.BoardOut.model_validate(board).model_dump(mode="json")})
+    manager.send(board_id, {"type": "board_updated", "data": schemas.BoardOut.model_validate(board).model_dump(mode="json")})
     return _board_out(board)
 
 
@@ -710,14 +727,16 @@ def delete_board(board_id: int, db: Session = Depends(get_db), current_user: mod
 
 
 @app.post("/api/boards/{board_id}/cover", response_model=schemas.BoardSummary)
-async def upload_board_cover(board_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def upload_board_cover(board_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     _assert_board_member(board_id, current_user, db)
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
         raise HTTPException(400, "Unsupported file type")
     filename = f"board_{board_id}_{int(__import__('time').time())}{ext}"
-    content = await file.read()
+    content = file.file.read(5 * 1024 * 1024 + 1)
+    if len(content) > 5 * 1024 * 1024:
+        raise HTTPException(413, "Cover image is too large (limit 5 MB).")
     storage.save(filename, content, file.content_type or "image/" + ext.lstrip("."))
     if board.cover_image_url:
         storage.delete(board.cover_image_url)
@@ -728,7 +747,7 @@ async def upload_board_cover(board_id: int, file: UploadFile = File(...), db: Se
 
 
 @app.delete("/api/boards/{board_id}/cover", status_code=204)
-async def remove_board_cover(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def remove_board_cover(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     _assert_board_member(board_id, current_user, db)
     if board.cover_image_url:
@@ -746,7 +765,7 @@ def list_board_members(board_id: int, db: Session = Depends(get_db), current_use
 
 
 @app.post("/api/boards/{board_id}/members", response_model=schemas.BoardMemberOut, status_code=201)
-async def add_board_member(board_id: int, body: schemas.BoardMemberAdd, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def add_board_member(board_id: int, body: schemas.BoardMemberAdd, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     _check_perm(board_id, current_user, "can_manage_members", db)
     if not db.query(models.User).filter(models.User.id == body.user_id).first():
@@ -764,12 +783,12 @@ async def add_board_member(board_id: int, body: schemas.BoardMemberAdd, db: Sess
     _log(db, board_id, current_user, "member.added", "member", body.user_id, added.full_name if added else "", f"as {body.role}")
     db.commit()
     db.refresh(member)
-    await manager.broadcast(board_id, {"type": "member_added", "user_id": body.user_id})
+    manager.send(board_id, {"type": "member_added", "user_id": body.user_id})
     return member
 
 
 @app.put("/api/boards/{board_id}/members/{user_id}", response_model=schemas.BoardMemberOut)
-async def update_board_member(board_id: int, user_id: int, body: schemas.BoardMemberUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_board_member(board_id: int, user_id: int, body: schemas.BoardMemberUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     _get_board_or_404(board_id, db)
     _assert_board_admin(board_id, current_user, db)
     member = db.query(models.BoardMember).filter(
@@ -785,12 +804,12 @@ async def update_board_member(board_id: int, user_id: int, body: schemas.BoardMe
     _log(db, board_id, current_user, "member.role_changed", "member", user_id, target.full_name if target else "", f"{old_role} → {body.role}")
     db.commit()
     db.refresh(member)
-    await manager.broadcast(board_id, {"type": "member_updated", "user_id": user_id, "role": body.role})
+    manager.send(board_id, {"type": "member_updated", "user_id": user_id, "role": body.role})
     return member
 
 
 @app.delete("/api/boards/{board_id}/members/{user_id}", status_code=204)
-async def remove_board_member(board_id: int, user_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def remove_board_member(board_id: int, user_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     _check_perm(board_id, current_user, "can_manage_members", db)
     if user_id == board.owner_id:
@@ -805,7 +824,7 @@ async def remove_board_member(board_id: int, user_id: int, db: Session = Depends
     _log(db, board_id, current_user, "member.removed", "member", user_id, target.full_name if target else "")
     db.delete(member)
     db.commit()
-    await manager.broadcast(board_id, {"type": "member_removed", "user_id": user_id})
+    manager.send(board_id, {"type": "member_removed", "user_id": user_id})
 
 
 # ── Board Permissions ─────────────────────────────────────────────────────────
@@ -836,7 +855,7 @@ def get_board_permissions(board_id: int, db: Session = Depends(get_db), current_
 
 
 @app.put("/api/boards/{board_id}/permissions/{role}", response_model=schemas.BoardPermissionOut)
-async def update_board_permissions(board_id: int, role: str, body: schemas.BoardPermissionUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_board_permissions(board_id: int, role: str, body: schemas.BoardPermissionUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     if board.owner_id != current_user.id:
         raise HTTPException(403, "Only the board owner can modify permissions")
@@ -849,7 +868,7 @@ async def update_board_permissions(board_id: int, role: str, body: schemas.Board
          ", ".join(f"{k}={'on' if v else 'off'}" for k, v in body.model_dump(exclude_none=True).items()))
     db.commit()
     db.refresh(perm)
-    await manager.broadcast(board_id, {
+    manager.send(board_id, {
         "type": "permissions_updated",
         "data": schemas.BoardPermissionOut.model_validate(perm).model_dump(mode="json"),
     })
@@ -961,19 +980,19 @@ def list_labels(board_id: int, db: Session = Depends(get_db), current_user: mode
 
 
 @app.post("/api/boards/{board_id}/labels", response_model=schemas.LabelOut)
-async def create_label(board_id: int, label_in: schemas.LabelCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def create_label(board_id: int, label_in: schemas.LabelCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     _get_board_or_404(board_id, db)
     _check_perm(board_id, current_user, "can_manage_labels", db)
     label = models.Label(**label_in.model_dump(), board_id=board_id)
     db.add(label)
     db.commit()
     db.refresh(label)
-    await manager.broadcast(board_id, {"type": "label_created", "data": schemas.LabelOut.model_validate(label).model_dump(mode="json")})
+    manager.send(board_id, {"type": "label_created", "data": schemas.LabelOut.model_validate(label).model_dump(mode="json")})
     return label
 
 
 @app.put("/api/labels/{label_id}", response_model=schemas.LabelOut)
-async def update_label(label_id: int, label_in: schemas.LabelUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_label(label_id: int, label_in: schemas.LabelUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     label = db.query(models.Label).filter(models.Label.id == label_id).first()
     if not label:
         raise HTTPException(404)
@@ -982,12 +1001,12 @@ async def update_label(label_id: int, label_in: schemas.LabelUpdate, db: Session
         setattr(label, k, v)
     db.commit()
     db.refresh(label)
-    await manager.broadcast(label.board_id, {"type": "label_updated", "data": schemas.LabelOut.model_validate(label).model_dump(mode="json")})
+    manager.send(label.board_id, {"type": "label_updated", "data": schemas.LabelOut.model_validate(label).model_dump(mode="json")})
     return label
 
 
 @app.delete("/api/labels/{label_id}", status_code=204)
-async def delete_label(label_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def delete_label(label_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     label = db.query(models.Label).filter(models.Label.id == label_id).first()
     if not label:
         raise HTTPException(404)
@@ -995,12 +1014,12 @@ async def delete_label(label_id: int, db: Session = Depends(get_db), current_use
     _check_perm(board_id, current_user, "can_manage_labels", db)
     db.delete(label)
     db.commit()
-    await manager.broadcast(board_id, {"type": "label_deleted", "label_id": label_id})
+    manager.send(board_id, {"type": "label_deleted", "label_id": label_id})
 
 
 # ── Card-label toggle ─────────────────────────────────────────────────────────
 @app.post("/api/cards/{card_id}/labels/{label_id}", status_code=204)
-async def add_card_label(card_id: int, label_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def add_card_label(card_id: int, label_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = db.query(models.Card).filter(models.Card.id == card_id).first()
     label = db.query(models.Label).filter(models.Label.id == label_id).first()
     if not card or not label:
@@ -1014,11 +1033,11 @@ async def add_card_label(card_id: int, label_id: int, db: Session = Depends(get_
         _log(db, board_id, current_user, "card.label_added", "card", card.id, card.title, label.name or label.color, card_id=card.id)
         db.commit()
         db.refresh(card)
-        await _broadcast_card(board_id, card)
+        _broadcast_card(board_id, card)
 
 
 @app.delete("/api/cards/{card_id}/labels/{label_id}", status_code=204)
-async def remove_card_label(card_id: int, label_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def remove_card_label(card_id: int, label_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = db.query(models.Card).filter(models.Card.id == card_id).first()
     label = db.query(models.Label).filter(models.Label.id == label_id).first()
     if not card or not label:
@@ -1030,7 +1049,7 @@ async def remove_card_label(card_id: int, label_id: int, db: Session = Depends(g
         _log(db, board_id, current_user, "card.label_removed", "card", card.id, card.title, label.name or label.color, card_id=card.id)
         db.commit()
         db.refresh(card)
-        await _broadcast_card(board_id, card)
+        _broadcast_card(board_id, card)
 
 
 # ── Card-member toggle ────────────────────────────────────────────────────────
@@ -1044,7 +1063,7 @@ def _is_board_member(board_id: int, user_id: int, db: Session) -> bool:
 
 
 @app.post("/api/cards/{card_id}/members/{user_id}", status_code=204)
-async def add_card_member(card_id: int, user_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def add_card_member(card_id: int, user_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = db.query(models.Card).filter(models.Card.id == card_id).first()
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not card or not user:
@@ -1060,11 +1079,11 @@ async def add_card_member(card_id: int, user_id: int, db: Session = Depends(get_
                 f'{current_user.full_name} assigned you to "{card.title}"', board_id, card.id)
         db.commit()
         db.refresh(card)
-        await _broadcast_card(board_id, card)
+        _broadcast_card(board_id, card)
 
 
 @app.delete("/api/cards/{card_id}/members/{user_id}", status_code=204)
-async def remove_card_member(card_id: int, user_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def remove_card_member(card_id: int, user_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = db.query(models.Card).filter(models.Card.id == card_id).first()
     user = db.query(models.User).filter(models.User.id == user_id).first()
     if not card or not user:
@@ -1076,7 +1095,7 @@ async def remove_card_member(card_id: int, user_id: int, db: Session = Depends(g
         _log(db, board_id, current_user, "card.member_removed", "card", card.id, card.title, user.full_name, card_id=card.id)
         db.commit()
         db.refresh(card)
-        await _broadcast_card(board_id, card)
+        _broadcast_card(board_id, card)
 
 
 # ── Lists ─────────────────────────────────────────────────────────────────────
@@ -1156,7 +1175,7 @@ def _apply_enter(lst: models.List, card: models.Card, user: models.User, db: Ses
 
 
 @app.put("/api/lists/{list_id}/settings", response_model=schemas.ListOut)
-async def update_list_settings(list_id: int, body: schemas.ListSettings, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_list_settings(list_id: int, body: schemas.ListSettings, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     lst = db.query(models.List).filter(models.List.id == list_id).first()
     if not lst:
         raise HTTPException(404)
@@ -1195,12 +1214,12 @@ async def update_list_settings(list_id: int, body: schemas.ListSettings, db: Ses
     db.commit()
     db.refresh(lst)
     out = _list_out(lst)
-    await manager.broadcast(board.id, {"type": "list_updated", "data": out.model_dump(mode="json")})
+    manager.send(board.id, {"type": "list_updated", "data": out.model_dump(mode="json")})
     return out
 
 
 @app.post("/api/boards/{board_id}/lists", response_model=schemas.ListOut)
-async def create_list(board_id: int, list_in: schemas.ListCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def create_list(board_id: int, list_in: schemas.ListCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     _get_board_or_404(board_id, db)
     _check_perm(board_id, current_user, "can_add_list", db)
     max_pos = db.query(models.List).filter(models.List.board_id == board_id).count()
@@ -1210,12 +1229,12 @@ async def create_list(board_id: int, list_in: schemas.ListCreate, db: Session = 
     _log(db, board_id, current_user, "list.created", "list", lst.id, lst.title)
     db.commit()
     db.refresh(lst)
-    await manager.broadcast(board_id, {"type": "list_created", "data": schemas.ListOut.model_validate(lst).model_dump(mode="json")})
+    manager.send(board_id, {"type": "list_created", "data": schemas.ListOut.model_validate(lst).model_dump(mode="json")})
     return lst
 
 
 @app.put("/api/lists/{list_id}", response_model=schemas.ListOut)
-async def update_list(list_id: int, list_in: schemas.ListUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_list(list_id: int, list_in: schemas.ListUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     lst = db.query(models.List).filter(models.List.id == list_id).first()
     if not lst:
         raise HTTPException(404)
@@ -1228,12 +1247,12 @@ async def update_list(list_id: int, list_in: schemas.ListUpdate, db: Session = D
         _log(db, board_id, current_user, "list.renamed", "list", lst.id, lst.title, f'"{old_title}" → "{lst.title}"')
     db.commit()
     db.refresh(lst)
-    await manager.broadcast(board_id, {"type": "list_updated", "data": schemas.ListOut.model_validate(lst).model_dump(mode="json")})
+    manager.send(board_id, {"type": "list_updated", "data": schemas.ListOut.model_validate(lst).model_dump(mode="json")})
     return _list_out(lst)
 
 
 @app.delete("/api/lists/{list_id}", status_code=204)
-async def delete_list(list_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def delete_list(list_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     lst = db.query(models.List).filter(models.List.id == list_id).first()
     if not lst:
         raise HTTPException(404)
@@ -1242,11 +1261,11 @@ async def delete_list(list_id: int, db: Session = Depends(get_db), current_user:
     _log(db, board_id, current_user, "list.deleted", "list", lst.id, lst.title, f"{len(lst.cards)} cards removed")
     db.delete(lst)
     db.commit()
-    await manager.broadcast(board_id, {"type": "list_deleted", "list_id": list_id})
+    manager.send(board_id, {"type": "list_deleted", "list_id": list_id})
 
 
 @app.post("/api/lists/{list_id}/archive", status_code=204)
-async def archive_list(list_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def archive_list(list_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     lst = db.query(models.List).filter(models.List.id == list_id).first()
     if not lst:
         raise HTTPException(404)
@@ -1254,11 +1273,11 @@ async def archive_list(list_id: int, db: Session = Depends(get_db), current_user
     lst.is_archived, lst.archived_at = True, datetime.now(timezone.utc)
     _log(db, lst.board_id, current_user, "list.archived", "list", lst.id, lst.title)
     db.commit()
-    await manager.broadcast(lst.board_id, {"type": "list_deleted", "list_id": list_id})
+    manager.send(lst.board_id, {"type": "list_deleted", "list_id": list_id})
 
 
 @app.post("/api/lists/{list_id}/restore", response_model=schemas.ListOut)
-async def restore_list(list_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def restore_list(list_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     lst = db.query(models.List).filter(models.List.id == list_id).first()
     if not lst:
         raise HTTPException(404)
@@ -1269,12 +1288,12 @@ async def restore_list(list_id: int, db: Session = Depends(get_db), current_user
     db.commit()
     db.refresh(lst)
     out = _list_out(lst)
-    await manager.broadcast(lst.board_id, {"type": "list_created", "data": out.model_dump(mode="json")})
+    manager.send(lst.board_id, {"type": "list_created", "data": out.model_dump(mode="json")})
     return out
 
 
 @app.patch("/api/boards/{board_id}/lists/reorder", status_code=204)
-async def reorder_lists(board_id: int, body: schemas.ReorderLists, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def reorder_lists(board_id: int, body: schemas.ReorderLists, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     _assert_board_member(board_id, current_user.id, db)
     existing = {l.id: l for l in db.query(models.List).filter(models.List.board_id == board_id).all()}
     moved = [existing[i] for pos, i in enumerate(body.list_ids) if i in existing and existing[i].position != pos]
@@ -1284,12 +1303,12 @@ async def reorder_lists(board_id: int, body: schemas.ReorderLists, db: Session =
     if moved:
         _log(db, board_id, current_user, "list.reordered", "list", moved[0].id, moved[0].title, "lists were rearranged")
     db.commit()
-    await manager.broadcast(board_id, {"type": "lists_reordered", "board_id": board_id, "list_ids": body.list_ids})
+    manager.send(board_id, {"type": "lists_reordered", "board_id": board_id, "list_ids": body.list_ids})
 
 
 # ── Cards ─────────────────────────────────────────────────────────────────────
 @app.post("/api/lists/{list_id}/cards", response_model=schemas.CardOut)
-async def create_card(list_id: int, card_in: schemas.CardCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def create_card(list_id: int, card_in: schemas.CardCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     lst = db.query(models.List).filter(models.List.id == list_id).first()
     if not lst:
         raise HTTPException(404)
@@ -1303,8 +1322,8 @@ async def create_card(list_id: int, card_in: schemas.CardCreate, db: Session = D
     _apply_enter(lst, card, current_user, db)
     db.commit()
     db.refresh(card)
-    await _broadcast_card(lst.board_id, card, "card_created")
-    await _detect_duplicates(card, current_user, db)
+    _broadcast_card(lst.board_id, card, "card_created")
+    _detect_duplicates(card, current_user, db)
     return card
 
 
@@ -1324,7 +1343,7 @@ def _naive(d):
 
 
 @app.put("/api/cards/{card_id}", response_model=schemas.CardOut)
-async def update_card(card_id: int, card_in: schemas.CardUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_card(card_id: int, card_in: schemas.CardUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = _card_or_404(card_id, db)
     board_id = card.list.board_id
     _check_perm(board_id, current_user, "can_edit_card", db)
@@ -1379,25 +1398,25 @@ async def update_card(card_id: int, card_in: schemas.CardUpdate, db: Session = D
         _apply_enter(entering[0], card, current_user, db, entering[1])
     db.commit()
     db.refresh(card)
-    await _broadcast_card(board_id, card)
+    _broadcast_card(board_id, card)
     if "title" in changes or "description" in changes:
-        await _detect_duplicates(card, current_user, db)
+        _detect_duplicates(card, current_user, db)
     return card
 
 
 @app.delete("/api/cards/{card_id}", status_code=204)
-async def delete_card(card_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def delete_card(card_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = _card_or_404(card_id, db)
     board_id = card.list.board_id
     _check_perm(board_id, current_user, "can_delete_card", db)
     _log(db, board_id, current_user, "card.deleted", "card", card.id, card.title, f"from {card.list.title}", card_id=card.id)
     db.delete(card)
     db.commit()
-    await manager.broadcast(board_id, {"type": "card_deleted", "card_id": card_id})
+    manager.send(board_id, {"type": "card_deleted", "card_id": card_id})
 
 
 @app.post("/api/cards/{card_id}/archive", response_model=schemas.CardOut)
-async def archive_card(card_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def archive_card(card_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = _card_or_404(card_id, db)
     board_id = card.list.board_id
     _check_perm(board_id, current_user, "can_edit_card", db)
@@ -1405,12 +1424,12 @@ async def archive_card(card_id: int, db: Session = Depends(get_db), current_user
     _log(db, board_id, current_user, "card.archived", "card", card.id, card.title, f"from {card.list.title}", card_id=card.id)
     db.commit()
     db.refresh(card)
-    await manager.broadcast(board_id, {"type": "card_deleted", "card_id": card_id})
+    manager.send(board_id, {"type": "card_deleted", "card_id": card_id})
     return card
 
 
 @app.post("/api/cards/{card_id}/restore", response_model=schemas.CardOut)
-async def restore_card(card_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def restore_card(card_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = _card_or_404(card_id, db)
     board_id = card.list.board_id
     _check_perm(board_id, current_user, "can_edit_card", db)
@@ -1420,12 +1439,12 @@ async def restore_card(card_id: int, db: Session = Depends(get_db), current_user
     db.commit()
     db.refresh(card)
     if not card.list.is_archived:
-        await _broadcast_card(board_id, card, "card_created")
+        _broadcast_card(board_id, card, "card_created")
     return card
 
 
 @app.patch("/api/lists/{list_id}/cards/reorder", status_code=204)
-async def reorder_cards(list_id: int, body: schemas.ReorderCards, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def reorder_cards(list_id: int, body: schemas.ReorderCards, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     lst = db.query(models.List).filter(models.List.id == list_id).first()
     if not lst:
         raise HTTPException(404)
@@ -1448,9 +1467,9 @@ async def reorder_cards(list_id: int, body: schemas.ReorderCards, db: Session = 
             effects = _apply_enter(lst, c, current_user, db, old) or effects
         c.position = pos
     db.commit()
-    await manager.broadcast(board_id, {"type": "cards_reordered", "list_id": list_id, "card_ids": body.card_ids})
+    manager.send(board_id, {"type": "cards_reordered", "list_id": list_id, "card_ids": body.card_ids})
     if effects:
-        await manager.broadcast(board_id, {"type": "board_refresh", "board_id": board_id})
+        manager.send(board_id, {"type": "board_refresh", "board_id": board_id})
 
 
 # ── Archive (lists + cards) ───────────────────────────────────────────────────
@@ -1480,7 +1499,7 @@ def list_priorities(board_id: int, db: Session = Depends(get_db), current_user: 
 
 
 @app.post("/api/boards/{board_id}/priorities", response_model=schemas.PriorityOut, status_code=201)
-async def create_priority(board_id: int, body: schemas.PriorityCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def create_priority(board_id: int, body: schemas.PriorityCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     _get_board_or_404(board_id, db)
     _check_perm(board_id, current_user, "can_manage_labels", db)
     name = body.name.strip()
@@ -1495,12 +1514,12 @@ async def create_priority(board_id: int, body: schemas.PriorityCreate, db: Sessi
     _log(db, board_id, current_user, "priority.created", "priority", pr.id, pr.name)
     db.commit()
     db.refresh(pr)
-    await manager.broadcast(board_id, {"type": "priority_created", "data": schemas.PriorityOut.model_validate(pr).model_dump(mode="json")})
+    manager.send(board_id, {"type": "priority_created", "data": schemas.PriorityOut.model_validate(pr).model_dump(mode="json")})
     return pr
 
 
 @app.put("/api/priorities/{priority_id}", response_model=schemas.PriorityOut)
-async def update_priority(priority_id: int, body: schemas.PriorityUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_priority(priority_id: int, body: schemas.PriorityUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     pr = db.query(models.Priority).filter(models.Priority.id == priority_id).first()
     if not pr:
         raise HTTPException(404)
@@ -1519,12 +1538,12 @@ async def update_priority(priority_id: int, body: schemas.PriorityUpdate, db: Se
     _log(db, pr.board_id, current_user, "priority.updated", "priority", pr.id, pr.name, f'"{old}" → "{pr.name}"' if old != pr.name else "color changed")
     db.commit()
     db.refresh(pr)
-    await manager.broadcast(pr.board_id, {"type": "priority_updated", "data": schemas.PriorityOut.model_validate(pr).model_dump(mode="json")})
+    manager.send(pr.board_id, {"type": "priority_updated", "data": schemas.PriorityOut.model_validate(pr).model_dump(mode="json")})
     return pr
 
 
 @app.delete("/api/priorities/{priority_id}", status_code=204)
-async def delete_priority(priority_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def delete_priority(priority_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     pr = db.query(models.Priority).filter(models.Priority.id == priority_id).first()
     if not pr:
         raise HTTPException(404)
@@ -1534,43 +1553,43 @@ async def delete_priority(priority_id: int, db: Session = Depends(get_db), curre
     _log(db, board_id, current_user, "priority.deleted", "priority", pr.id, pr.name, f"removed from {in_use} card(s)")
     db.delete(pr)
     db.commit()
-    await manager.broadcast(board_id, {"type": "priority_deleted", "priority_id": priority_id})
+    manager.send(board_id, {"type": "priority_deleted", "priority_id": priority_id})
 
 
 # ── Checklists ────────────────────────────────────────────────────────────────
-async def _checklist_response(db: Session, card: models.Card):
+def _checklist_response(db: Session, card: models.Card):
     card_id = card.id
     board_id = card.list.board_id
     db.commit()
     db.expire_all()
     card = _card_or_404(card_id, db)
-    await _broadcast_card(board_id, card)
+    _broadcast_card(board_id, card)
     return card
 
 
 @app.post("/api/cards/{card_id}/checklists", response_model=schemas.CardOut)
-async def create_checklist(card_id: int, body: schemas.ChecklistCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def create_checklist(card_id: int, body: schemas.ChecklistCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = _card_or_404(card_id, db)
     _check_perm(card.list.board_id, current_user, "can_edit_card", db)
     title = (body.title or "Checklist").strip()[:100] or "Checklist"
     db.add(models.Checklist(card_id=card_id, title=title, position=len(card.checklists)))
     _log(db, card.list.board_id, current_user, "checklist.added", "card", card.id, card.title, title, card_id=card.id)
-    return await _checklist_response(db, card)
+    return _checklist_response(db, card)
 
 
 @app.put("/api/checklists/{checklist_id}", response_model=schemas.CardOut)
-async def rename_checklist(checklist_id: int, body: schemas.ChecklistUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def rename_checklist(checklist_id: int, body: schemas.ChecklistUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     cl = db.query(models.Checklist).filter(models.Checklist.id == checklist_id).first()
     if not cl:
         raise HTTPException(404)
     card = cl.card
     _check_perm(card.list.board_id, current_user, "can_edit_card", db)
     cl.title = body.title.strip()[:100] or cl.title
-    return await _checklist_response(db, card)
+    return _checklist_response(db, card)
 
 
 @app.delete("/api/checklists/{checklist_id}", response_model=schemas.CardOut)
-async def delete_checklist(checklist_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def delete_checklist(checklist_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     cl = db.query(models.Checklist).filter(models.Checklist.id == checklist_id).first()
     if not cl:
         raise HTTPException(404)
@@ -1578,11 +1597,11 @@ async def delete_checklist(checklist_id: int, db: Session = Depends(get_db), cur
     _check_perm(card.list.board_id, current_user, "can_edit_card", db)
     _log(db, card.list.board_id, current_user, "checklist.removed", "card", card.id, card.title, cl.title, card_id=card.id)
     db.delete(cl)
-    return await _checklist_response(db, card)
+    return _checklist_response(db, card)
 
 
 @app.post("/api/checklists/{checklist_id}/items", response_model=schemas.CardOut)
-async def add_checklist_item(checklist_id: int, body: schemas.ChecklistItemCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def add_checklist_item(checklist_id: int, body: schemas.ChecklistItemCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     cl = db.query(models.Checklist).filter(models.Checklist.id == checklist_id).first()
     if not cl:
         raise HTTPException(404)
@@ -1593,11 +1612,11 @@ async def add_checklist_item(checklist_id: int, body: schemas.ChecklistItemCreat
         raise HTTPException(400, "Item text is required")
     db.add(models.ChecklistItem(checklist_id=cl.id, text=text_, position=len(cl.items)))
     _log(db, card.list.board_id, current_user, "checklist.item_added", "card", card.id, card.title, text_, card_id=card.id)
-    return await _checklist_response(db, card)
+    return _checklist_response(db, card)
 
 
 @app.put("/api/checklist-items/{item_id}", response_model=schemas.CardOut)
-async def update_checklist_item(item_id: int, body: schemas.ChecklistItemUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_checklist_item(item_id: int, body: schemas.ChecklistItemUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     item = db.query(models.ChecklistItem).filter(models.ChecklistItem.id == item_id).first()
     if not item:
         raise HTTPException(404)
@@ -1610,18 +1629,18 @@ async def update_checklist_item(item_id: int, body: schemas.ChecklistItemUpdate,
         item.is_done = body.is_done
         _log(db, board_id, current_user, "checklist.item_done" if body.is_done else "checklist.item_undone",
              "card", card.id, card.title, item.text, card_id=card.id)
-    return await _checklist_response(db, card)
+    return _checklist_response(db, card)
 
 
 @app.delete("/api/checklist-items/{item_id}", response_model=schemas.CardOut)
-async def delete_checklist_item(item_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def delete_checklist_item(item_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     item = db.query(models.ChecklistItem).filter(models.ChecklistItem.id == item_id).first()
     if not item:
         raise HTTPException(404)
     card = item.checklist.card
     _check_perm(card.list.board_id, current_user, "can_edit_card", db)
     db.delete(item)
-    return await _checklist_response(db, card)
+    return _checklist_response(db, card)
 
 
 # ── Comments ──────────────────────────────────────────────────────────────────
@@ -1632,7 +1651,7 @@ def list_comments(card_id: int, db: Session = Depends(get_db), current_user: mod
 
 
 @app.post("/api/cards/{card_id}/comments", response_model=schemas.CommentOut)
-async def create_comment(card_id: int, body: schemas.CommentCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def create_comment(card_id: int, body: schemas.CommentCreate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     card = _card_or_404(card_id, db)
     board_id = card.list.board_id
     _assert_board_member(board_id, current_user.id, db)
@@ -1658,13 +1677,13 @@ async def create_comment(card_id: int, body: schemas.CommentCreate, db: Session 
     db.commit()
     db.refresh(comment)
     db.refresh(card)
-    await manager.broadcast(board_id, {"type": "comment_created", "card_id": card_id, "data": schemas.CommentOut.model_validate(comment).model_dump(mode="json")})
-    await _broadcast_card(board_id, card)
+    manager.send(board_id, {"type": "comment_created", "card_id": card_id, "data": schemas.CommentOut.model_validate(comment).model_dump(mode="json")})
+    _broadcast_card(board_id, card)
     return comment
 
 
 @app.put("/api/comments/{comment_id}", response_model=schemas.CommentOut)
-async def update_comment(comment_id: int, body: schemas.CommentUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_comment(comment_id: int, body: schemas.CommentUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     comment = db.query(models.Comment).filter(models.Comment.id == comment_id).first()
     if not comment:
         raise HTTPException(404)
@@ -1674,12 +1693,12 @@ async def update_comment(comment_id: int, body: schemas.CommentUpdate, db: Sessi
     comment.content = body.content
     db.commit()
     db.refresh(comment)
-    await manager.broadcast(board_id, {"type": "comment_updated", "card_id": comment.card_id, "data": schemas.CommentOut.model_validate(comment).model_dump(mode="json")})
+    manager.send(board_id, {"type": "comment_updated", "card_id": comment.card_id, "data": schemas.CommentOut.model_validate(comment).model_dump(mode="json")})
     return comment
 
 
 @app.delete("/api/comments/{comment_id}", status_code=204)
-async def delete_comment(comment_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def delete_comment(comment_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     comment = db.query(models.Comment).filter(models.Comment.id == comment_id).first()
     if not comment:
         raise HTTPException(404)
@@ -1692,8 +1711,8 @@ async def delete_comment(comment_id: int, db: Session = Depends(get_db), current
     db.delete(comment)
     db.commit()
     db.refresh(card)
-    await manager.broadcast(board_id, {"type": "comment_deleted", "card_id": card_id, "comment_id": comment_id})
-    await _broadcast_card(board_id, card)
+    manager.send(board_id, {"type": "comment_deleted", "card_id": card_id, "comment_id": comment_id})
+    _broadcast_card(board_id, card)
 
 
 # ── Attachments ───────────────────────────────────────────────────────────────
@@ -1704,7 +1723,7 @@ def list_attachments(card_id: int, db: Session = Depends(get_db), current_user: 
 
 
 @app.post("/api/cards/{card_id}/attachments", response_model=schemas.AttachmentOut)
-async def upload_attachment(
+def upload_attachment(
     card_id: int,
     file: UploadFile = File(...),
     db: Session = Depends(get_db),
@@ -1714,7 +1733,7 @@ async def upload_attachment(
     _check_perm(card.list.board_id, current_user, "can_edit_card", db)
     ext = os.path.splitext(file.filename or "")[1]
     stored_name = f"{uuid.uuid4().hex}{ext}"
-    contents = await file.read()
+    contents = file.file.read()
     max_mb = int(sysutil.get_settings(db)["max_upload_mb"])
     if os.getenv("VERCEL"):
         max_mb = min(max_mb, 4)          # Vercel functions accept at most 4.5 MB per request
@@ -1734,7 +1753,7 @@ async def upload_attachment(
     db.commit()
     db.refresh(attachment)
     db.refresh(card)
-    await _broadcast_card(card.list.board_id, card)
+    _broadcast_card(card.list.board_id, card)
     return attachment
 
 
@@ -1752,7 +1771,7 @@ def download_attachment(attachment_id: int, db: Session = Depends(get_db), curre
 
 
 @app.delete("/api/attachments/{attachment_id}", status_code=204)
-async def delete_attachment(attachment_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def delete_attachment(attachment_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     attachment = db.query(models.Attachment).filter(models.Attachment.id == attachment_id).first()
     if not attachment:
         raise HTTPException(404)
@@ -1765,7 +1784,7 @@ async def delete_attachment(attachment_id: int, db: Session = Depends(get_db), c
     db.delete(attachment)
     db.commit()
     db.refresh(card)
-    await _broadcast_card(board_id, card)
+    _broadcast_card(board_id, card)
 
 
 # ── Audit trail ───────────────────────────────────────────────────────────────
@@ -2123,7 +2142,7 @@ class AdminMemberBody(BaseModel):
 
 
 @app.post("/api/admin/boards/{board_id}/members", response_model=schemas.BoardMemberOut, status_code=201)
-async def admin_add_board_member(board_id: int, body: AdminMemberBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+def admin_add_board_member(board_id: int, body: AdminMemberBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
     board = _get_board_or_404(board_id, db)
     if body.role not in ("admin", "member"):
         raise HTTPException(400, "Role must be 'admin' or 'member'")
@@ -2137,7 +2156,7 @@ async def admin_add_board_member(board_id: int, body: AdminMemberBody, db: Sessi
     sysutil.syslog(db, admin, "board.member_added", "board", board_id, board.title, f"{user.username} as {body.role}")
     db.commit()
     db.refresh(member)
-    await manager.broadcast(board_id, {"type": "member_added", "user_id": user.id})
+    manager.send(board_id, {"type": "member_added", "user_id": user.id})
     return member
 
 
@@ -2156,7 +2175,7 @@ def admin_set_demo(board_id: int, body: DemoBody, db: Session = Depends(get_db),
 
 
 @app.put("/api/admin/boards/{board_id}/members/{user_id}", response_model=schemas.BoardMemberOut)
-async def admin_change_member_role(board_id: int, user_id: int, body: AdminMemberBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+def admin_change_member_role(board_id: int, user_id: int, body: AdminMemberBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
     board = _get_board_or_404(board_id, db)
     if body.role not in ("admin", "member"):
         raise HTTPException(400, "Role must be 'admin' or 'member'")
@@ -2170,12 +2189,12 @@ async def admin_change_member_role(board_id: int, user_id: int, body: AdminMembe
     sysutil.syslog(db, admin, "board.member_role", "board", board_id, board.title, f"{member.user.username}: {old} → {body.role}")
     db.commit()
     db.refresh(member)
-    await manager.broadcast(board_id, {"type": "member_updated", "user_id": user_id, "role": body.role})
+    manager.send(board_id, {"type": "member_updated", "user_id": user_id, "role": body.role})
     return member
 
 
 @app.delete("/api/admin/boards/{board_id}/members/{user_id}", status_code=204)
-async def admin_remove_board_member(board_id: int, user_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+def admin_remove_board_member(board_id: int, user_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
     board = _get_board_or_404(board_id, db)
     if user_id == board.owner_id:
         raise HTTPException(400, "Cannot remove the board owner")
@@ -2186,7 +2205,7 @@ async def admin_remove_board_member(board_id: int, user_id: int, db: Session = D
     sysutil.syslog(db, admin, "board.member_removed", "board", board_id, board.title, member.user.username)
     db.delete(member)
     db.commit()
-    await manager.broadcast(board_id, {"type": "member_removed", "user_id": user_id})
+    manager.send(board_id, {"type": "member_removed", "user_id": user_id})
 
 
 def _set_board_owner(board: models.Board, new_owner: models.User, db: Session, keep_old_as: Optional[str] = "admin"):
@@ -2210,7 +2229,7 @@ class TransferBody(BaseModel):
 
 
 @app.post("/api/admin/boards/{board_id}/transfer", response_model=schemas.AdminBoardOut)
-async def admin_transfer_board(board_id: int, body: TransferBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+def admin_transfer_board(board_id: int, body: TransferBody, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
     board = _get_board_or_404(board_id, db)
     new_owner = _user_or_404(body.user_id, db)
     if new_owner.id == board.owner_id:
@@ -2224,7 +2243,7 @@ async def admin_transfer_board(board_id: int, body: TransferBody, db: Session = 
     _notify(db, [new_owner.id], admin, "ownership", f"You are now the owner of “{board.title}”.", board_id, None)
     db.commit()
     db.refresh(board)
-    await manager.broadcast(board_id, {"type": "member_updated", "user_id": new_owner.id, "role": "owner"})
+    manager.send(board_id, {"type": "member_updated", "user_id": new_owner.id, "role": "owner"})
     return _admin_board_row(board, db)
 
 
@@ -2293,7 +2312,7 @@ def admin_storage(db: Session = Depends(get_db), _: models.User = Depends(auth.g
 
 
 @app.delete("/api/admin/attachments/{attachment_id}", status_code=204)
-async def admin_delete_attachment(attachment_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
+def admin_delete_attachment(attachment_id: int, db: Session = Depends(get_db), admin: models.User = Depends(auth.get_current_admin)):
     att = db.query(models.Attachment).filter(models.Attachment.id == attachment_id).first()
     if not att:
         raise HTTPException(404, "File not found")
@@ -2305,7 +2324,7 @@ async def admin_delete_attachment(attachment_id: int, db: Session = Depends(get_
     db.delete(att)
     db.commit()
     db.refresh(card)
-    await _broadcast_card(board_id, card)
+    _broadcast_card(board_id, card)
 
 
 # ── System audit log ─────────────────────────────────────────────────────────
@@ -3043,7 +3062,7 @@ def list_board_roles(board_id: int, db: Session = Depends(get_db), current_user:
 
 
 @app.post("/api/boards/{board_id}/roles", response_model=schemas.BoardRoleOut, status_code=201)
-async def create_board_role(board_id: int, body: schemas.BoardRoleIn, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def create_board_role(board_id: int, body: schemas.BoardRoleIn, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     _assert_board_owner(board, current_user)
     data = _clean_role(body)
@@ -3057,12 +3076,12 @@ async def create_board_role(board_id: int, body: schemas.BoardRoleIn, db: Sessio
     _log(db, board_id, current_user, "role.created", "role", None, data["name"])
     db.commit()
     db.refresh(role)
-    await manager.broadcast(board_id, {"type": "roles_changed"})
+    manager.send(board_id, {"type": "roles_changed"})
     return _role_out(role, db)
 
 
 @app.put("/api/boards/{board_id}/roles/{role_id}", response_model=schemas.BoardRoleOut)
-async def update_board_role(board_id: int, role_id: int, body: schemas.BoardRoleIn, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def update_board_role(board_id: int, role_id: int, body: schemas.BoardRoleIn, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     _assert_board_owner(board, current_user)
     role = db.query(models.BoardRole).filter(models.BoardRole.id == role_id, models.BoardRole.board_id == board_id).first()
@@ -3077,12 +3096,12 @@ async def update_board_role(board_id: int, role_id: int, body: schemas.BoardRole
     _log(db, board_id, current_user, "role.updated", "role", role_id, role.name)
     db.commit()
     db.refresh(role)
-    await manager.broadcast(board_id, {"type": "roles_changed"})
+    manager.send(board_id, {"type": "roles_changed"})
     return _role_out(role, db)
 
 
 @app.delete("/api/boards/{board_id}/roles/{role_id}", status_code=204)
-async def delete_board_role(board_id: int, role_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def delete_board_role(board_id: int, role_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     _assert_board_owner(board, current_user)
     role = db.query(models.BoardRole).filter(models.BoardRole.id == role_id, models.BoardRole.board_id == board_id).first()
@@ -3092,11 +3111,11 @@ async def delete_board_role(board_id: int, role_id: int, db: Session = Depends(g
     _log(db, board_id, current_user, "role.deleted", "role", role_id, role.name)
     db.delete(role)
     db.commit()
-    await manager.broadcast(board_id, {"type": "roles_changed"})
+    manager.send(board_id, {"type": "roles_changed"})
 
 
 @app.put("/api/boards/{board_id}/members/{user_id}/custom-role", response_model=schemas.BoardMemberOut)
-async def assign_member_role(board_id: int, user_id: int, body: schemas.MemberRoleAssign, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def assign_member_role(board_id: int, user_id: int, body: schemas.MemberRoleAssign, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     _assert_board_owner(board, current_user)
     member = db.query(models.BoardMember).filter(models.BoardMember.board_id == board_id, models.BoardMember.user_id == user_id).first()
@@ -3115,7 +3134,7 @@ async def assign_member_role(board_id: int, user_id: int, body: schemas.MemberRo
     _log(db, board_id, current_user, "member.role_changed", "member", user_id, target.full_name if target else "", f"→ {role.name if role else 'member'}")
     db.commit()
     db.refresh(member)
-    await manager.broadcast(board_id, {"type": "member_updated", "user_id": user_id, "role": member.role})
+    manager.send(board_id, {"type": "member_updated", "user_id": user_id, "role": member.role})
     return member
 
 
@@ -3160,7 +3179,7 @@ def _find_similar(card: models.Card, candidates) -> list:
     return sorted(out, key=lambda x: -x[1])[:5]
 
 
-async def _detect_duplicates(card: models.Card, actor: models.User, db: Session):
+def _detect_duplicates(card: models.Card, actor: models.User, db: Session):
     board = card.list.board
     found = _find_similar(card, _board_cards(board.id, db))
     created = []
@@ -3185,7 +3204,7 @@ async def _detect_duplicates(card: models.Card, actor: models.User, db: Session)
         _log(db, board.id, actor, "card.duplicate_flagged", "card", card.id, card.title, f"{score}% like #{other.id}", card_id=card.id)
     db.commit()
     if created:
-        await manager.broadcast(board.id, {"type": "duplicates_changed"})
+        manager.send(board.id, {"type": "duplicates_changed"})
 
 
 def _card_brief(c: models.Card) -> dict:
@@ -3347,14 +3366,14 @@ def _feedback_out(f: models.Feedback, admin: bool = False) -> dict:
 
 
 @app.post("/api/feedback/images")
-async def upload_feedback_image(file: UploadFile = File(...), current_user: models.User = Depends(auth.get_current_user)):
+def upload_feedback_image(file: UploadFile = File(...), current_user: models.User = Depends(auth.get_current_user)):
     ext = os.path.splitext(file.filename or "")[1].lower()
     ctype = (file.content_type or "").lower()
     if ext not in {".png", ".jpg", ".jpeg", ".gif", ".webp"} and not ctype.startswith("image/"):
         raise HTTPException(400, "Only images can be added (PNG, JPG, GIF or WebP).")
     if ext not in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
         ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}.get(ctype, ".png")
-    data = await file.read()
+    data = file.file.read()
     limit = 4 if os.getenv("VERCEL") else 8
     if len(data) > limit * 1024 * 1024:
         raise HTTPException(413, f"That image is too large (limit {limit} MB).")
@@ -3547,7 +3566,7 @@ def card_similar(card_id: int, db: Session = Depends(get_db), current_user: mode
 
 
 @app.post("/api/boards/{board_id}/duplicates/scan")
-async def scan_duplicates(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def scan_duplicates(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     if not _can_merge(board, current_user, db):
         raise HTTPException(403, "You can’t review duplicates on this board")
@@ -3562,7 +3581,7 @@ async def scan_duplicates(board_id: int, db: Session = Depends(get_db), current_
                 db.add(models.DuplicateFlag(board_id=board_id, card_id=c.id, similar_id=other.id, score=score, reasons=", ".join(shared), created_by=current_user.id))
     db.commit()
     found = db.query(models.DuplicateFlag).filter(models.DuplicateFlag.board_id == board_id).count() - before
-    await manager.broadcast(board_id, {"type": "duplicates_changed"})
+    manager.send(board_id, {"type": "duplicates_changed"})
     return {"new": found}
 
 
@@ -3579,12 +3598,12 @@ def _flag_for_action(flag_id: int, user: models.User, db: Session) -> tuple:
 
 
 @app.post("/api/duplicates/{flag_id}/dismiss")
-async def dismiss_duplicate(flag_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def dismiss_duplicate(flag_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     f, board = _flag_for_action(flag_id, current_user, db)
     f.status, f.resolved_by, f.resolved_at = "dismissed", current_user.id, datetime.now(timezone.utc)
     _log(db, board.id, current_user, "card.duplicate_dismissed", "card", f.card_id, "", f"not a duplicate of #{f.similar_id}", card_id=f.card_id)
     db.commit()
-    await manager.broadcast(board.id, {"type": "duplicates_changed"})
+    manager.send(board.id, {"type": "duplicates_changed"})
     return {"ok": True}
 
 
@@ -3667,7 +3686,7 @@ class MergeBody(BaseModel):
 
 
 @app.post("/api/duplicates/{flag_id}/merge")
-async def merge_duplicate(flag_id: int, body: MergeBody, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+def merge_duplicate(flag_id: int, body: MergeBody, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     f, board = _flag_for_action(flag_id, current_user, db)
     keep, other = _pair(f, body.keep, db)
     plan = _merge_plan(keep, other, body.title_from or keep.id)
@@ -3705,7 +3724,7 @@ async def merge_duplicate(flag_id: int, body: MergeBody, db: Session = Depends(g
     db.commit()
     db.expire_all()
     keep = _card_or_404(keep.id, db)
-    await manager.broadcast(board.id, {"type": "board_refresh"})
+    manager.send(board.id, {"type": "board_refresh"})
     return {"card": schemas.CardOut.model_validate(keep).model_dump(mode="json"), "archived_id": other.id}
 
 

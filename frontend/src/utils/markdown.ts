@@ -3,7 +3,8 @@ import { API_URL } from '../api/client';
 
 /** Only images the app itself stored (/uploads/<file>) are ever rendered. */
 const IMG_LINE = /^\s*!\[([^\]]*)\]\((\/uploads\/[A-Za-z0-9._-]+)\)\s*$/;
-const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+// quotes too: a link like [x](https://a"onmouseover="...) must not break out of its href attribute
+const esc = (s: string) => s.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
 
 export function inline(raw: string): string {
   let s = esc(raw);

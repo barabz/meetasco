@@ -1,3 +1,4 @@
+import anyio
 from fastapi import WebSocket
 from typing import Dict, Set
 
@@ -27,6 +28,16 @@ class ConnectionManager:
                 dead.append(ws)
         for ws in dead:
             self.disconnect(board_id, ws)
+
+    def send(self, board_id: int, payload: dict):
+        """Broadcast from a normal route. FastAPI runs those in a worker thread, so their blocking
+        database work no longer freezes every other request on the server."""
+        if not self.rooms.get(board_id):
+            return                      # nobody watching (always the case on Vercel, which polls instead)
+        try:
+            anyio.from_thread.run(self.broadcast, board_id, payload)
+        except RuntimeError:            # not inside a FastAPI worker thread (scripts, tests): nothing to notify
+            pass
 
 
 manager = ConnectionManager()

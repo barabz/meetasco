@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type FormEvent } from 'react';
-import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Eye, EyeOff, Loader2, Moon, Sun, ArrowRight, CalendarDays, Users, ShieldCheck, Check, X } from 'lucide-react';
+import { Link, useNavigate, useSearchParams } from 'react-router-dom';
+import { Eye, EyeOff, Loader2, Moon, Sun, ArrowLeft, CalendarDays, Users, ShieldCheck, Check, X } from 'lucide-react';
 import GoogleButton from '../components/GoogleButton';
 import { passwordRules } from '../utils/password';
 import { useAuth } from '../context/AuthContext';
@@ -173,6 +173,7 @@ export default function LoginPage() {
       </aside>
 
       <main className="login-main">
+        <Link to="/welcome" className="login-back"><ArrowLeft size={16} aria-hidden="true" /> Back to home</Link>
         <button
           type="button"
           className="login-theme"
@@ -287,7 +288,7 @@ export default function LoginPage() {
               {loading ? (
                 <><Loader2 size={16} className="login-spin" aria-hidden="true" /> {isLogin ? 'Signing in…' : 'Creating account…'}</>
               ) : (
-                <>{isLogin ? 'Sign in' : 'Create account'} <ArrowRight size={16} aria-hidden="true" /></>
+                isLogin ? 'Sign in' : 'Create account'
               )}
             </button>
           </form>
