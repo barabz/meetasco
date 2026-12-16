@@ -182,12 +182,13 @@ export default function BoardDetailPage() {
   // check) for a different board must not touch the screen: it would drag the user back to that board.
   const idRef = useRef(String(id));
   useEffect(() => { idRef.current = String(id); }, [id]);
-  // show the tour that was asked for (once per person), after the board has finished loading
+  // show the tour that was asked for, after the board has finished loading:
+  // every time someone creates a new board, and once per person for invitees
   useEffect(() => {
     if (loading || !board || !tourRequest) return;
     const kind = tourRequest;
     setTourRequest(null);
-    if (!tourSeen(currentUser?.id, kind)) setTour(kind);
+    if (kind === 'owner' || !tourSeen(currentUser?.id, kind)) setTour(kind);
   }, [loading, board, tourRequest, currentUser?.id]);
 
   const closeTour = () => {

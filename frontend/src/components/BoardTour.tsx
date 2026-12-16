@@ -61,7 +61,8 @@ export default function BoardTour({ steps, onClose }: { steps: TourStep[]; onClo
   if (!rect || mobile) {
     cardStyle = mobile && rect
       ? { left: 12, right: 12, bottom: 84, width: 'auto' }
-      : { left: '50%', top: '50%', transform: 'translate(-50%, -50%)', width: CARD_W };
+      // centred with margin: auto, not a transform: the card's pop-in animation would override a transform
+      : { inset: 0, margin: 'auto', width: CARD_W, height: 'fit-content' };
   } else {
     const below = rect.top + rect.height + 12;
     const left = Math.min(Math.max(12, rect.left + rect.width / 2 - CARD_W / 2), vw - CARD_W - 12);
