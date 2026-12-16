@@ -4,7 +4,7 @@ import type { TourStep } from '../components/BoardTour';
 export const OWNER_TOUR: TourStep[] = [
   {
     title: 'Welcome to your new board',
-    body: 'This quick tour shows what you can do here. It takes about a minute. You can skip it anytime and replay it later with the ? button.',
+    body: 'This quick tour shows what you can do here. It takes about a minute. You can skip it anytime and replay it later from the Board tools menu.',
   },
   {
     target: '.kanban-board .add-list-btn',
@@ -31,14 +31,9 @@ export const OWNER_TOUR: TourStep[] = [
     body: 'Share an invite link so teammates can join this board. You decide what members are allowed to do.',
   },
   {
-    target: '[title="Roles & people"]',
-    title: 'Roles and permissions',
-    body: 'Create roles like “QA” or “Project manager”, choose what each role can do, and give them to people.',
-  },
-  {
-    target: '.board-tool-group',
+    target: '[title="Board tools"]',
     title: 'Board tools',
-    body: 'Here you’ll find priorities, the activity history, uploaded media, archived items, team workload, possible duplicate cards and board settings.',
+    body: 'This menu holds priorities, the activity history, uploaded media, archived items, team workload, possible duplicate cards, and roles and permissions: create roles like “QA” or “Project manager” and choose what each can do.',
   },
   {
     title: 'Rules for each list',
@@ -50,9 +45,9 @@ export const OWNER_TOUR: TourStep[] = [
     body: 'Zoom out to see more lists at once, or in to read cards more easily. Your zoom is remembered for each board.',
   },
   {
-    target: '[title="Board tour"]',
+    target: '[title="Board tools"]',
     title: 'You’re all set',
-    body: 'Click this ? whenever you want to see the tour again. Have fun planning!',
+    body: 'Open Board tools and choose “Board tour” whenever you want to see this again. Have fun planning!',
   },
 ];
 
@@ -60,7 +55,7 @@ export const OWNER_TOUR: TourStep[] = [
 export const MEMBER_TOUR: TourStep[] = [
   {
     title: 'Welcome to the board',
-    body: 'You’ve joined your team’s board. Here’s a quick look around. You can skip it anytime and replay it later with the ? button.',
+    body: 'You’ve joined your team’s board. Here’s a quick look around. You can skip it anytime and replay it later from the Board tools menu.',
   },
   {
     target: '.kanban-column',
@@ -73,9 +68,9 @@ export const MEMBER_TOUR: TourStep[] = [
     body: 'Use “My cards” to see only what’s assigned to you, or search and filter by label, priority, person or due date.',
   },
   {
-    target: '[title="Team workload"]',
-    title: 'Team workload',
-    body: 'See how much everyone has on their plate and who has room for more.',
+    target: '[title="Board tools"]',
+    title: 'Board tools',
+    body: 'Open this menu to see the team’s workload (who has room for more), the activity history, files and more.',
   },
   {
     target: '[aria-label^="Notifications"]',
@@ -88,9 +83,9 @@ export const MEMBER_TOUR: TourStep[] = [
     body: 'Found a bug or have an idea? Send it from the Feedback page.',
   },
   {
-    target: '[title="Board tour"]',
+    target: '[title="Board tools"]',
     title: 'That’s it',
-    body: 'Click this ? anytime to see the tour again.',
+    body: 'Open Board tools and choose “Board tour” anytime to see this again.',
   },
 ];
 
