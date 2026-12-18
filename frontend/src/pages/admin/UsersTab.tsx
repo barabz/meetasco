@@ -1,7 +1,7 @@
 import { Fragment, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
-  ChevronDown, ChevronRight, KeyRound, UserX, UserCheck, LogOut, Eye, Trash2, Download, Save,
+  ChevronDown, ChevronRight, KeyRound, UserX, UserCheck, LogOut, Eye, Trash2, Download, Save, Hourglass,
 } from 'lucide-react';
 import api from '../../api/client';
 import { UsersInsights } from './InsightSections';
@@ -151,6 +151,19 @@ function ManagePanel({ u, users, canEdit, notify, reload, defaultLimit, isMe }: 
               ? patch({ clear_pro: true }, `Pro turned off for @${u.username}`)
               : patch({ pro_days: 3650 }, `Pro turned on for @${u.username}`))} />
         </div>
+        {!u.is_admin && (
+          <div className="adm-switch-row adm-trial-row">
+            <span>30-day Pro trial <small>{isPro(u)
+              ? 'Already on Pro'
+              : 'Pro for 30 days. Afterwards, boards with more than the free limit are read-only until people are removed.'}</small></span>
+            {canEdit && (
+              <button className="btn-ghost btn-sm" disabled={isPro(u)}
+                onClick={() => confirm(`Give @${u.username} a 30-day Pro trial?`) && patch({ start_trial: true }, `@${u.username} has a 30-day Pro trial`)}>
+                <Hourglass size={13} /> Start trial
+              </button>
+            )}
+          </div>
+        )}
 
         {canEdit && (
           <>
@@ -164,6 +177,11 @@ function ManagePanel({ u, users, canEdit, notify, reload, defaultLimit, isMe }: 
               {!isMe && !u.is_admin && !u.is_support && u.is_active !== false && (
                 <button className="btn-ghost btn-sm" onClick={viewAs}><Eye size={13} /> View as user</button>
               )}
+              {!isMe && (u.is_active === false ? (
+                <button className="btn-ghost btn-sm" onClick={() => patch({ is_active: true }, `@${u.username} reactivated`)}><UserCheck size={13} /> Reactivate</button>
+              ) : (
+                <button className="btn-ghost btn-sm admin-danger" onClick={() => confirm(`Suspend @${u.username}? They'll be signed out and blocked.`) && patch({ is_active: false }, `@${u.username} suspended`)}><UserX size={13} /> Suspend</button>
+              ))}
             </div>
           </>
         )}
@@ -232,11 +250,6 @@ export default function UsersTab({ users, search, canEdit, notify, reload, defau
 
   const toggleSel = (id: number) => setSelected((s) => { const n = new Set(s); if (n.has(id)) n.delete(id); else n.add(id); return n; });
   const allSelected = rows.length > 0 && rows.every((u) => selected.has(u.id));
-
-  const quick = async (u: AdminUser, body: Record<string, unknown>, msg: string) => {
-    try { await api.patch(`/api/admin/users/${u.id}`, body); await reload(); notify(msg); }
-    catch (e) { notify(errMsg(e, 'Update failed'), true); }
-  };
 
   const bulk = async (action: string, label: string, limit?: number) => {
     if (selected.size === 0) return;
@@ -326,11 +339,6 @@ export default function UsersTab({ users, search, canEdit, notify, reload, defau
                   </td>
                   <td>
                     <div className="admin-actions">
-                      {canEdit && !isMe && (u.is_active === false ? (
-                        <button className="btn-ghost btn-sm" onClick={() => quick(u, { is_active: true }, `@${u.username} reactivated`)}><UserCheck size={14} /> Reactivate</button>
-                      ) : (
-                        <button className="btn-ghost btn-sm admin-danger" onClick={() => confirm(`Suspend @${u.username}? They'll be signed out and blocked.`) && quick(u, { is_active: false }, `@${u.username} suspended`)}><UserX size={14} /> Suspend</button>
-                      ))}
                       <button className="btn-ghost btn-sm" aria-expanded={expanded} onClick={() => setOpen(expanded ? null : u.id)}>
                         {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />} Manage
                       </button>

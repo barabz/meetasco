@@ -27,6 +27,7 @@ async def _remember_method(request, call_next):
     """Board access checks use the HTTP method to let anyone read (but not change) demo boards.
     Also adds standard security headers to every response."""
     _request_method.set(request.method)
+    _request_path.set(request.url.path)
     response = await call_next(request)
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "DENY")
@@ -79,6 +80,7 @@ def _is_sysadmin(user_id: int, db: Session) -> bool:
 
 DEMO_READONLY = "This is a demo board: you can look around, but only its members can make changes."
 _request_method: contextvars.ContextVar = contextvars.ContextVar("request_method", default="GET")
+_request_path: contextvars.ContextVar = contextvars.ContextVar("request_path", default="")
 
 
 def _is_demo_board(board_id: int, db: Session) -> bool:
@@ -99,6 +101,8 @@ def _assert_board_member(board_id: int, user_id, db: Session):
                 return
             raise HTTPException(403, DEMO_READONLY)
         raise HTTPException(403, "Not a member of this board")
+    if member:
+        _assert_not_locked(board_id, db)
 
 
 def _assert_board_admin(board_id: int, user: models.User, db: Session):
@@ -165,6 +169,30 @@ def _assert_room_for_collaborator(board: models.Board, db: Session):
         )
 
 
+# While a board is over its limit, only these still work: removing people, managing invite links,
+# leaving, and archiving or deleting the board.
+_LOCK_ALLOWED = re.compile(r"^/api/boards/\d+(/members/\d+|/invites(/\d+)?|/leave|/archive)?$")
+
+
+def _board_over_limit(board: models.Board, db: Session) -> Optional[int]:
+    """The limit, if the board has more collaborators than it allows (for example after a Pro trial ended)."""
+    limit = _collaborator_limit(board)
+    return limit if limit is not None and _collaborator_count(board, db) > limit else None
+
+
+def _assert_not_locked(board_id: int, db: Session):
+    if _request_method.get() in ("GET", "HEAD", "OPTIONS"):
+        return
+    path = _request_path.get()
+    if _LOCK_ALLOWED.match(path) and not (_request_method.get() == "PUT" and path.rstrip("/").count("/") == 3):
+        return
+    board = db.get(models.Board, board_id)
+    limit = _board_over_limit(board, db) if board else None
+    if limit is not None:
+        raise HTTPException(403, f"This board is locked: it has more than {limit} collaborators, the limit without Pro. "
+                                 f"The owner can remove people until there are {limit} or fewer, or get Pro, to unlock it.")
+
+
 def _check_perm(board_id: int, user: models.User, field: str, db: Session):
     """Raise 403 if a 'member'-role user lacks the specified permission."""
     member = db.query(models.BoardMember).filter(
@@ -175,6 +203,7 @@ def _check_perm(board_id: int, user: models.User, field: str, db: Session):
         return
     if not member:
         raise HTTPException(403, DEMO_READONLY if _is_demo_board(board_id, db) else "Not a board member")
+    _assert_not_locked(board_id, db)
     if member.role in ("owner", "admin"):
         return
     if member.custom_role_id:   # an owner-defined role replaces the generic member permissions
@@ -921,7 +950,8 @@ def revoke_invite(board_id: int, invite_id: int, db: Session = Depends(get_db), 
 def get_collaborator_quota(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     _assert_board_member(board_id, current_user.id, db)
-    return {"used": _collaborator_count(board, db), "limit": _collaborator_limit(board)}
+    used, limit = _collaborator_count(board, db), _collaborator_limit(board)
+    return {"used": used, "limit": limit, "locked": limit is not None and used > limit}
 
 
 # ── Public invite endpoints ───────────────────────────────────────────────────
@@ -1816,6 +1846,9 @@ def _generate_due_notifications(user: models.User, db: Session):
         db.query(models.Card.id, models.Card.title, models.Card.deadline, models.List.board_id)
         .join(models.card_members, models.card_members.c.card_id == models.Card.id)
         .join(models.List, models.List.id == models.Card.list_id)
+        .join(models.Board, models.Board.id == models.List.board_id)
+        # the Feature Tour copy every new account gets is sample data: its old dates must not raise alerts
+        .filter(models.Board.demo_source_id.is_(None), models.Board.is_demo.is_(False))
         .filter(models.card_members.c.user_id == user.id, models.Card.is_archived.is_(False), models.List.is_archived.is_(False),
                 models.Card.is_completed.is_(False), models.Card.deadline.isnot(None), models.Card.deadline < soon)
         .all()
@@ -1985,6 +2018,14 @@ def admin_update_user(user_id: int, body: schemas.AdminUserUpdate, db: Session =
             raise HTTPException(400, "Days must be between 1 and 3660")
         _, end = _extend_pro(user, pro_days)
         diffs.append(f"pro +{pro_days}d (until {end:%Y-%m-%d})")
+    if changes.pop("start_trial", None):
+        if _is_pro(user):
+            raise HTTPException(400, "This person already has Pro")
+        user.pro_until = datetime.now(timezone.utc) + timedelta(days=30)
+        diffs.append(f"30-day Pro trial (until {user.pro_until:%Y-%m-%d})")
+        db.add(models.Notification(user_id=user.id, type="announcement",
+                                   message=f"You have a 30-day Pro trial until {user.pro_until:%b %d}: unlimited collaborators on your boards. "
+                                           "After it ends, boards with more than the free limit become read-only until you remove people."))
     changes.pop("unlimited_invites", None)
     for k, v in changes.items():
         if getattr(user, k) != v:
@@ -2127,7 +2168,29 @@ def admin_user_history(user_id: int, db: Session = Depends(get_db), _: models.Us
 # ── Boards ───────────────────────────────────────────────────────────────────
 @app.get("/api/admin/boards", response_model=List[schemas.AdminBoardOut])
 def admin_list_boards(db: Session = Depends(get_db), _: models.User = Depends(auth.get_admin_viewer)):
-    return [_admin_board_row(b, db) for b in db.query(models.Board).order_by(models.Board.created_at, models.Board.id).all()]
+    # a handful of grouped queries instead of several per board (it ran hundreds of queries before)
+    boards = (db.query(models.Board).options(joinedload(models.Board.owner))
+              .order_by(models.Board.created_at, models.Board.id).all())
+    collab = dict(db.query(models.BoardMember.board_id, func.count())
+                  .join(models.Board, models.Board.id == models.BoardMember.board_id)
+                  .filter(models.BoardMember.user_id != models.Board.owner_id)
+                  .group_by(models.BoardMember.board_id).all())
+    lists = dict(db.query(models.List.board_id, func.count(models.List.id)).group_by(models.List.board_id).all())
+    cards = dict(db.query(models.List.board_id, func.count(models.Card.id))
+                 .join(models.Card, models.Card.list_id == models.List.id).group_by(models.List.board_id).all())
+    default_limit = int(sysutil.get_settings(db)["default_collaborator_limit"])
+
+    def limit_for(o: models.User):
+        if o.is_admin or _is_pro(o):
+            return None
+        return o.collaborator_limit if o.collaborator_limit is not None else default_limit
+
+    return [{
+        "id": b.id, "title": b.title, "color": b.color, "owner": b.owner,
+        "collaborators": collab.get(b.id, 0), "collaborator_limit": limit_for(b.owner),
+        "lists": lists.get(b.id, 0), "cards": cards.get(b.id, 0),
+        "created_at": b.created_at, "is_archived": b.is_archived, "is_demo": bool(b.is_demo),
+    } for b in boards]
 
 
 @app.get("/api/admin/boards/{board_id}/members", response_model=List[schemas.BoardMemberOut])
