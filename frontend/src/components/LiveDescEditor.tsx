@@ -58,6 +58,84 @@ function parse(src: string): Block[] {
   return out;
 }
 
+/* ── pasted HTML → markdown (keeps lists, checkboxes, headings, bold, italics, links) ── */
+function htmlToMarkdown(html: string): string {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const out: string[] = [];
+  let para = '';
+  // a bold/italic span cut by a line break leaves "**" with nothing in it: drop those
+  const fixMarks = (t: string) => t.replace(/\*\*\s*\*\*/g, '').replace(/(^|\s)\*\*(\s|$)/g, '$1$2').trim();
+  const flush = () => { for (const line of para.split('\u0000')) { const t = fixMarks(line.replace(/\s+/g, ' ').trim()); if (t) out.push(t); } para = ''; };
+  const gap = () => { flush(); if (out.length && out[out.length - 1] !== '') out.push(''); };
+  const BLOCK = /^(P|DIV|SECTION|ARTICLE|HEADER|FOOTER|MAIN|ASIDE|FIGURE|TABLE|TBODY|THEAD|TR|PRE)$/;
+
+  const inl = (node: Node): string => {
+    if (node.nodeType === Node.TEXT_NODE) return (node.textContent ?? '').replace(/[\s\u00a0]+/g, ' ');
+    if (!(node instanceof HTMLElement)) return '';
+    const tag = node.tagName;
+    if (tag === 'BR') return '\u0000';   // a line break: split into separate lines later
+    if (tag === 'UL' || tag === 'OL' || tag === 'INPUT' || tag === 'STYLE' || tag === 'SCRIPT' || tag === 'IMG') return '';
+    const inner = Array.from(node.childNodes).map(inl).join('');
+    const core = inner.trim();
+    if (!core) return inner;
+    const lead = inner.startsWith(' ') ? ' ' : '', trail = inner.endsWith(' ') ? ' ' : '';
+    const st = node.getAttribute('style') || '';
+    const bold = tag === 'B' || tag === 'STRONG' || /font-weight:\s*(bold|[6-9]00)/i.test(st);
+    const ital = tag === 'I' || tag === 'EM' || /font-style:\s*italic/i.test(st);
+    if (tag === 'A') { const href = node.getAttribute('href') || ''; return /^https?:\/\//.test(href) ? `${lead}[${core}](${href})${trail}` : inner; }
+    if (tag === 'CODE') return `${lead}\`${core}\`${trail}`;
+    let t = core;
+    if (bold && !/^\*\*.*\*\*$/.test(t)) t = `**${t}**`;
+    if (ital) t = `_${t}_`;
+    return lead + t + trail;
+  };
+
+  const list = (el: HTMLElement, ordered: boolean) => {
+    flush();
+    let n = 0;
+    for (const li of Array.from(el.children) as HTMLElement[]) {
+      if (li.tagName !== 'LI') continue;
+      n++;
+      const box = li.querySelector(':scope > input[type="checkbox"], :scope > p > input[type="checkbox"], :scope > label > input[type="checkbox"]') as HTMLInputElement | null;
+      const state = li.getAttribute('data-checked') ?? li.getAttribute('aria-checked') ?? (box ? String(box.checked || box.hasAttribute('checked')) : null);
+      const textOnly = Array.from(li.childNodes).filter((c) => !(c instanceof HTMLElement && (c.tagName === 'UL' || c.tagName === 'OL')));
+      const txt = fixMarks(textOnly.map(inl).join(' ').replace(/\u0000/g, ' ').replace(/\s+/g, ' ').trim());
+      const isTask = state !== null || li.classList.contains('task-list-item') || li.getAttribute('data-type') === 'taskItem';
+      if (txt) out.push(isTask ? `- [${state === 'true' ? 'x' : ' '}] ${txt}` : ordered ? `${n}. ${txt}` : `- ${txt}`);
+      for (const sub of Array.from(li.children) as HTMLElement[]) if (sub.tagName === 'UL' || sub.tagName === 'OL') list(sub, sub.tagName === 'OL');
+    }
+  };
+
+  const walk = (node: Node) => {
+    if (node.nodeType === Node.TEXT_NODE) { para += node.textContent ?? ''; return; }
+    if (!(node instanceof HTMLElement)) return;
+    const tag = node.tagName;
+    if (/^(STYLE|SCRIPT|META|TITLE|HEAD)$/.test(tag)) return;
+    const h = tag.match(/^H([1-6])$/);
+    if (h) { gap(); const t = fixMarks(inl(node).replace(/\u0000/g, ' ').trim()); if (t) out.push(`${'#'.repeat(Math.min(3, Number(h[1])))} ${t}`); return; }
+    if (tag === 'UL' || tag === 'OL') { list(node, tag === 'OL'); gap(); return; }
+    if (tag === 'BLOCKQUOTE') { gap(); const t = fixMarks(inl(node).replace(/\u0000/g, ' ').trim()); if (t) out.push(`> ${t}`); gap(); return; }
+    if (tag === 'HR') { gap(); out.push('---'); return; }
+    if (tag === 'BR') { para += '\u0000'; return; }
+    if (tag === 'TD' || tag === 'TH') { para += inl(node).trim() + ' | '; return; }
+    if (BLOCK.test(tag)) {
+      // a block holding only inline content is one paragraph (keeps its bold / italics / links)
+      const hasBlocks = Array.from(node.children).some((c) => /^(P|DIV|UL|OL|H[1-6]|BLOCKQUOTE|TABLE|TR|HR|SECTION|ARTICLE|PRE)$/.test(c.tagName));
+      if (!hasBlocks) {
+        flush();
+        for (const line of inl(node).split('\u0000')) { const t = line.replace(/\s*\|\s*$/, '').trim(); if (t) out.push(fixMarks(t)); }
+        if (tag === 'P' || tag === 'TR') gap();
+        return;
+      }
+      flush(); node.childNodes.forEach(walk); flush(); if (tag === 'P') gap(); return;
+    }
+    para += inl(node);
+  };
+  doc.body.childNodes.forEach(walk);
+  flush();
+  return out.join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+
 /* ── DOM ↔ blocks ── */
 function blockEl(b: Pick<Block, 't' | 'text' | 'checked' | 'kids' | 'raw'>): HTMLDivElement {
   const el = document.createElement('div');
@@ -354,25 +432,45 @@ export default function LiveDescEditor({ value, onChange, onBlur, autoFocus, ini
   };
 
   const onPaste = (e: React.ClipboardEvent) => {
+    // formatted copies (Trello, Google Docs, Word, web pages) carry HTML: keep their bullets, checkboxes,
+    // headings, bold, italics and links. Plain text is read as markdown.
+    const html = e.clipboardData.getData('text/html');
     const text = e.clipboardData.getData('text/plain');
-    if (!text) return;
+    const md = html ? htmlToMarkdown(html) : text.replace(/\r/g, '');
+    if (!md && !text) return;
     e.preventDefault();
-    const lines = text.replace(/\r/g, '').split('\n');
-    document.execCommand('insertText', false, lines[0]);
-    if (lines.length > 1) {
-      const el = root.current!;
-      let ref = currentBlock(el) ?? (el.lastElementChild as HTMLElement);
-      // anything after the cursor moves to the end of the pasted text
-      const sel = window.getSelection()!;
-      const tail = document.createRange();
-      tail.setStart(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
-      tail.setEnd(ref, ref.childNodes.length);
-      const rest = tail.extractContents();
-      for (const b of parse(lines.slice(1).join('\n'))) { const nb = blockEl(b); ref.after(nb); ref = nb; }
-      const at = (ref.textContent ?? '').length;
-      if (rest.textContent) { if (ref.lastChild?.nodeName === 'BR') ref.lastChild.remove(); ref.appendChild(rest); }
-      placeCaret(ref, at);
+    const el = root.current!;
+    const sel = window.getSelection()!;
+    if (!sel.rangeCount) return;
+    if (!sel.isCollapsed) sel.deleteFromDocument();
+    let cur = currentBlock(el) ?? (el.lastElementChild as HTMLElement);
+    if (!cur) return;
+    // split the line at the cursor: what follows the cursor goes after the pasted text
+    const tail = document.createRange();
+    tail.setStart(sel.getRangeAt(0).startContainer, sel.getRangeAt(0).startOffset);
+    tail.setEnd(cur, cur.childNodes.length);
+    const rest = tail.extractContents();
+    const blocks = parse(md || text);
+    const curEmpty = !(cur.textContent ?? '').trim();
+    let first = 0;
+    if (blocks.length && blocks[0].t === 'p' && !curEmpty) {
+      // a plain first line continues the line being typed
+      if (cur.lastChild?.nodeName === 'BR') cur.lastChild.remove();
+      const tmp = document.createElement('div'); tmp.innerHTML = inline(blocks[0].text);
+      while (tmp.firstChild) cur.appendChild(tmp.firstChild);
+      first = 1;
     }
+    let last = cur;
+    blocks.slice(first).forEach((b, i) => {
+      const nb = blockEl(b);
+      if (i === 0 && curEmpty && first === 0) { cur.replaceWith(nb); }
+      else last.after(nb);
+      last = nb;
+    });
+    const at = (last.textContent ?? '').length;
+    if (rest.textContent) { if (last.lastChild?.nodeName === 'BR') last.lastChild.remove(); last.appendChild(rest); }
+    if (!last.firstChild) last.appendChild(document.createElement('br'));
+    placeCaret(last, at);
     emit();
   };
 
