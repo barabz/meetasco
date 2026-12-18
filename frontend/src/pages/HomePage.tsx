@@ -1,4 +1,4 @@
-import { useState, useEffect } from 'react';
+import { useState, useEffect, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Plus, X, Clock, Star, Archive, RotateCcw } from 'lucide-react';
 import api from '../api/client';
@@ -52,6 +52,8 @@ function BoardGrid({ boards, onNavigate, actions }: { boards: BoardSummary[]; on
     </div>
   );
 }
+
+const initials = (name: string) => name.split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
 function greeting() {
   const h = new Date().getHours();
@@ -117,6 +119,17 @@ export default function HomePage() {
     .filter((b): b is BoardSummary => !!b);
 
   const ownBoards = boards.filter((b) => b.owner_id === user?.id);
+  // boards other people own and shared with you, one group per owner (like Trello's "[Name]'s boards")
+  const sharedGroups = useMemo(() => {
+    const groups = new Map<number, { name: string; color: string; boards: BoardSummary[] }>();
+    for (const b of boards) {
+      if (b.owner_id === user?.id) continue;
+      const g = groups.get(b.owner_id) ?? { name: b.owner_name || 'Someone', color: b.owner_color || '#888', boards: [] };
+      g.boards.push(b);
+      groups.set(b.owner_id, g);
+    }
+    return [...groups.entries()].sort((a, z) => a[1].name.localeCompare(z[1].name));
+  }, [boards, user?.id]);
   const actions: CardActions = {
     userId: user?.id,
     onSaved: (b) => setBoards((prev) => prev.map((x) => (x.id === b.id ? { ...x, ...b } : x))),
@@ -189,11 +202,24 @@ export default function HomePage() {
               </div>
             )}
 
-            {!loading && boards.map((board, i) => (
+            {!loading && ownBoards.map((board, i) => (
               <BoardCard key={board.id} board={board} onNavigate={handleNavigate} index={i + 1} actions={actions} />
             ))}
           </div>
         </section>
+
+        {/* Boards shared with you, grouped by owner */}
+        {!loading && sharedGroups.map(([ownerId, g]) => (
+          <section className="home-section" key={ownerId}>
+            <div className="home-section-header">
+              <h2 className="home-section-title">
+                <span className="owner-dot" style={{ background: g.color }} aria-hidden="true">{initials(g.name)}</span>
+                {g.name}’s boards
+              </h2>
+            </div>
+            <BoardGrid boards={g.boards} onNavigate={handleNavigate} actions={actions} />
+          </section>
+        ))}
 
         <HomeDashboard boardCount={boards.length} ownCount={ownBoards.length} />
 
@@ -206,18 +232,6 @@ export default function HomePage() {
               </h2>
             </div>
             <BoardGrid boards={recentBoards} onNavigate={handleNavigate} actions={actions} />
-          </section>
-        )}
-
-        {/* Own Boards */}
-        {ownBoards.length > 0 && (
-          <section className="home-section">
-            <div className="home-section-header">
-              <h2 className="home-section-title">
-                <Star size={18} /> Own Boards
-              </h2>
-            </div>
-            <BoardGrid boards={ownBoards} onNavigate={handleNavigate} actions={actions} />
           </section>
         )}
 

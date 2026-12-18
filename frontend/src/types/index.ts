@@ -157,6 +157,9 @@ export interface BoardSummary {
   color: string;
   cover_image_url: string | null;
   owner_id: number;
+  /** owner's name and avatar colour, to group boards shared with you by owner */
+  owner_name?: string | null;
+  owner_color?: string | null;
   is_archived?: boolean;
   /** shown to every account; view-only for people who aren't members */
   is_demo?: boolean;
