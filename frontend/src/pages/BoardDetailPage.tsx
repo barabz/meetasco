@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown, CircleHelp, MoreHorizontal } from 'lucide-react';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown, CircleHelp, MoreHorizontal, Users } from 'lucide-react';
 import type { Board, Card, List, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import ListSettingsModal from '../components/ListSettingsModal';
 import { whenSaved } from '../utils/saveQueue';
@@ -17,6 +17,7 @@ import ActivityFeed from '../components/ActivityFeed';
 import ArchivePanel from '../components/ArchivePanel';
 import MediaPanel from '../components/MediaPanel';
 import RolesPanel, { type BoardRole } from '../components/RolesPanel';
+import MembersModal from '../components/MembersModal';
 import WorkloadPanel from '../components/WorkloadPanel';
 import DuplicatesPanel from '../components/DuplicatesPanel';
 import MergeModal from '../components/MergeModal';
@@ -44,6 +45,7 @@ interface BoardMember {
   user: User;
   role: string;
   custom_role_id?: number | null;
+  overrides?: Record<string, boolean>;   // personal exceptions to their role
 }
 
 const FULL_PERMS: UserPerms = {
@@ -56,6 +58,7 @@ const FULL_PERMS: UserPerms = {
   can_manage_labels: true,
   can_manage_members: true,
   can_invite: true,
+  can_edit_board: true,
 };
 
 /**
@@ -67,7 +70,7 @@ const boardCache = new Map<string, BoardSnapshot>();
 
 const NO_PERMS: UserPerms = {
   can_add_list: false, can_delete_list: false, can_add_card: false, can_delete_card: false, can_edit_card: false,
-  can_assign_members: false, can_manage_labels: false, can_manage_members: false, can_invite: false,
+  can_assign_members: false, can_manage_labels: false, can_manage_members: false, can_invite: false, can_edit_board: false,
 };
 
 const AVATAR_COLORS = ['#D97757', '#5A90A8', '#7B8C60', '#B85040', '#C46644', '#8B7355'];
@@ -96,6 +99,7 @@ export default function BoardDetailPage() {
   const [selectedCard, setSelectedCard] = useState<Card | null>(null);
   const [invitePanelOpen, setInvitePanelOpen] = useState(false);
   const [permsPanelOpen, setPermsPanelOpen] = useState(false);
+  const [membersOpen, setMembersOpen] = useState(false);
   const [activeMemberId, setActiveMemberId] = useState<number | null>(null);
   const [invites, setInvites] = useState<BoardInvite[]>([]);
   const [quota, setQuota] = useState<{ used: number; limit: number | null; locked?: boolean } | null>(null);
@@ -153,29 +157,21 @@ export default function BoardDetailPage() {
   const userPerms: UserPerms = (() => {
     if (isDemoViewer) return NO_PERMS;
     if (!currentUser || currentUser.is_admin) return FULL_PERMS;
-    if (myRole === 'owner' || myRole === 'admin') return FULL_PERMS;
+    if (myRole === 'owner' || board?.owner_id === currentUser.id) return FULL_PERMS;
     const meMember = boardMembers.find((m) => m.user.id === currentUser.id);
-    const myCustom = meMember?.custom_role_id ? roles.find((r) => r.id === meMember.custom_role_id) : undefined;
-    if (myCustom) {
-      return {
-        can_add_list: myCustom.can_add_list, can_delete_list: myCustom.can_delete_list, can_add_card: myCustom.can_add_card,
-        can_delete_card: myCustom.can_delete_card, can_edit_card: myCustom.can_edit_card, can_assign_members: myCustom.can_assign_members,
-        can_manage_labels: myCustom.can_manage_labels, can_manage_members: myCustom.can_manage_members, can_invite: myCustom.can_invite,
-      };
-    }
-    const perm = permissions.find(p => p.role === 'member');
-    if (!perm) return FULL_PERMS;
-    return {
-      can_add_list: perm.can_add_list,
-      can_delete_list: perm.can_delete_list,
-      can_add_card: perm.can_add_card,
-      can_delete_card: perm.can_delete_card,
-      can_edit_card: perm.can_edit_card,
-      can_assign_members: perm.can_assign_members,
-      can_manage_labels: perm.can_manage_labels,
-      can_manage_members: perm.can_manage_members,
-      can_invite: perm.can_invite ?? true,
+    const myCustom = myRole !== 'admin' && meMember?.custom_role_id ? roles.find((r) => r.id === meMember.custom_role_id) : undefined;
+    // admins follow the board's Admin role, everyone else their custom role or the Member role
+    const perm = permissions.find(p => p.role === (myRole === 'admin' ? 'admin' : 'member'));
+    const src = (myCustom ?? perm) as unknown as Record<string, boolean> | undefined;
+    if (!src) return FULL_PERMS;
+    const base: UserPerms = {
+      can_add_list: !!src.can_add_list, can_delete_list: !!src.can_delete_list, can_add_card: !!src.can_add_card,
+      can_delete_card: !!src.can_delete_card, can_edit_card: !!src.can_edit_card, can_assign_members: !!src.can_assign_members,
+      can_manage_labels: !!src.can_manage_labels, can_manage_members: !!src.can_manage_members,
+      can_invite: src.can_invite ?? true, can_edit_board: !!src.can_edit_board,
     };
+    // personal exceptions the owner set for this one person win over the role
+    return { ...base, ...(meMember?.overrides ?? {}) } as UserPerms;
   })();
 
   // The board the page is showing *now*. Anything that finishes later (a reload, a save, a background
@@ -527,9 +523,14 @@ export default function BoardDetailPage() {
     const forId = idRef.current;
     try {
       await whenSaved();                      // never reload over moves that are still being saved
-      const { data } = await api.get<Board>(`/api/boards/${forId}`);
+      const [{ data }, perms] = await Promise.all([
+        api.get<Board>(`/api/boards/${forId}`),
+        api.get<BoardPermission[]>(`/api/boards/${forId}/permissions`).catch(() => null),
+      ]);
       if (!isCurrent(forId) || !isCurrent(data.id)) return;
       setBoard(data);
+      if (perms) setPermissions(perms.data);
+      latest.current.reloadRoles().catch(() => {});   // members, roles and personal permissions may have changed too
     } catch { /* keep what's on screen; the next refresh will try again */ }
   };
 
@@ -652,7 +653,7 @@ export default function BoardDetailPage() {
                 ) : (
                   <h1 className="board-page-title" title={board.description || board.title}>{board.title}</h1>
                 )}
-                {isOwner && !editingTitle && (
+                {userPerms.can_edit_board && !editingTitle && (
                   <button className="board-title-edit" onClick={() => { setTitleDraft(board.title); setEditingTitle(true); }} aria-label="Rename board" title="Rename board">
                     <Pencil size={15} />
                   </button>
@@ -679,8 +680,11 @@ export default function BoardDetailPage() {
                 </div>
               ))}
               {boardMembers.length > 6 && (
-                <div className="member-avatar member-avatar--overflow">+{boardMembers.length - 6}</div>
+                <button className="member-avatar member-avatar--overflow" onClick={() => setMembersOpen(true)} title="All members">+{boardMembers.length - 6}</button>
               )}
+              <button className="members-btn" onClick={() => setMembersOpen(true)} title="Members, roles and permissions">
+                <Users size={15} /> Members
+              </button>
 
               {activeMemberId !== null && activeMember && (
                 <div className="board-panel member-task-panel">
@@ -736,7 +740,7 @@ export default function BoardDetailPage() {
                   {quota && (
                     <div className={`collab-quota${boardFull ? ' collab-quota--full' : ''}`}>
                       <div className="collab-quota-row">
-                        <span>Collaborators</span>
+                        <span title="The limit is shared across all of the owner's boards">Collaborators (all boards)</span>
                         <strong>{quota.limit === null ? `${quota.used} · Unlimited` : `${quota.used} / ${quota.limit}`}</strong>
                       </div>
                       {quota.limit !== null && (
@@ -963,8 +967,8 @@ export default function BoardDetailPage() {
                     ['Archived items', Archive, () => openTool('archive')],
                     ['Team workload', Gauge, () => openTool('workload')],
                     [`Possible duplicates${dups.length ? ` (${dups.length})` : ''}`, GitMerge, () => openTool('duplicates')],
-                    ['Roles & people', UserCog, () => openTool('roles')],
-                    ...(isOwner ? [['Permissions', Settings, () => setPermsPanelOpen(true)], ['Archive this board', ArchiveX, archiveBoard]] : []),
+                    ['Members & permissions', UserCog, () => setMembersOpen(true)],
+                    ...(isOwner ? [['Archive this board', ArchiveX, archiveBoard]] : []),
                   ] as [string, typeof Flag, () => void][]).map(([label, Icon, run]) => (
                     <button key={label} role="menuitem" className={label === 'Archive this board' ? 'is-danger' : ''} onClick={() => { setMoreOpen(false); run(); }}>
                       <Icon size={15} aria-hidden="true" /> {label}
@@ -1109,6 +1113,11 @@ export default function BoardDetailPage() {
       {mergeFlag && (
         <MergeModal flag={mergeFlag} onClose={() => setMergeFlag(null)}
           onMerged={() => { setMergeFlag(null); reloadBoard(); loadDuplicates(); }} />
+      )}
+      {membersOpen && board && (
+        <MembersModal boardId={board.id} ownerId={board.owner_id} me={currentUser} myRole={isOwner ? 'owner' : myRole}
+          canRemove={userPerms.can_manage_members} members={boardMembers} roles={roles} permissions={permissions}
+          onPermissionsChanged={setPermissions} onChanged={() => { reloadRoles(); reloadBoard(); }} onClose={() => setMembersOpen(false)} />
       )}
       {tour && <BoardTour steps={tour === 'owner' ? OWNER_TOUR : MEMBER_TOUR} onClose={closeTour} />}
 

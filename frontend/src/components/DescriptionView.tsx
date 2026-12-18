@@ -7,10 +7,36 @@ interface Props {
   desc: string;
   canEdit: boolean;
   onChange: (next: string) => void;     // saves immediately
-  onEdit: () => void;                   // switch to the text editor
+  onEdit: (cursor?: number, clickY?: number) => void;    // switch to the editor (cursor and screen position of the click)
   onOpenItem?: (item: DescItem) => void; // open the revision popup
   /** plain mode for a revision's own body: checkboxes only, no revision UI */
   nested?: boolean;
+}
+
+/**
+ * Where in the markdown source did the person click? Finds the text before the click in the rendered
+ * block, then walks the source matching those characters in order (skipping markdown marks like ** or - ).
+ */
+function clickedSourceOffset(el: HTMLElement, x: number, y: number, src: string): number | null {
+  const d = document as Document & {
+    caretPositionFromPoint?: (x: number, y: number) => { offsetNode: Node; offset: number } | null;
+    caretRangeFromPoint?: (x: number, y: number) => Range | null;
+  };
+  let node: Node | null = null, off = 0;
+  if (d.caretPositionFromPoint) { const p = d.caretPositionFromPoint(x, y); if (p) { node = p.offsetNode; off = p.offset; } }
+  else if (d.caretRangeFromPoint) { const r = d.caretRangeFromPoint(x, y); if (r) { node = r.startContainer; off = r.startOffset; } }
+  if (!node || !el.contains(node)) return null;
+  const range = document.createRange();
+  range.selectNodeContents(el);
+  try { range.setEnd(node, off); } catch { return null; }
+  const before = range.toString().replace(/\s+/g, '');
+  let j = 0;
+  for (const ch of before) {
+    const k = src.indexOf(ch, j);
+    if (k === -1) break;
+    j = k + 1;
+  }
+  return j;
 }
 
 /** Read view of a description: markdown plus clickable checklist items with revision badges. */
@@ -45,7 +71,12 @@ export default function DescriptionView({ desc, canEdit, onChange, onEdit, onOpe
       {blocks.map((b, i) => {
         if (b.kind === 'md') {
           return b.text.trim()
-            ? <div key={i} className="dc-md" onClick={() => canEdit && onEdit()} dangerouslySetInnerHTML={{ __html: renderMarkdown(b.text) }} />
+            ? <div key={i} className="dc-md" onClick={(e) => {
+                if (!canEdit || (e.target as HTMLElement).closest('a')) return;
+                const offset = clickedSourceOffset(e.currentTarget, e.clientX, e.clientY, b.text);
+                const blockStart = desc.replace(/\r/g, '').split('\n').slice(0, b.start).reduce((n, l) => n + l.length + 1, 0);
+                onEdit(offset == null ? undefined : blockStart + offset, e.clientY);
+              }} dangerouslySetInnerHTML={{ __html: renderMarkdown(b.text) }} />
             : null;
         }
         const it = b.item;

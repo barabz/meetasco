@@ -155,17 +155,27 @@ def _collaborator_count(board: models.Board, db: Session) -> int:
     ).count()
 
 
+def _owner_collaborator_total(owner_id: int, db: Session) -> int:
+    """The free limit is shared: collaborators are counted across every (non-archived) board the owner has,
+    so 4 boards with 5 people each already use 20."""
+    return (db.query(models.BoardMember)
+            .join(models.Board, models.Board.id == models.BoardMember.board_id)
+            .filter(models.Board.owner_id == owner_id, models.Board.is_archived.is_(False),
+                    models.BoardMember.user_id != owner_id)
+            .count())
+
+
 def _board_is_full(board: models.Board, db: Session) -> bool:
     limit = _collaborator_limit(board)
-    return limit is not None and _collaborator_count(board, db) >= limit
+    return limit is not None and _owner_collaborator_total(board.owner_id, db) >= limit
 
 
 def _assert_room_for_collaborator(board: models.Board, db: Session):
     if _board_is_full(board, db):
         raise HTTPException(
             403,
-            f"This board has reached its limit of {_collaborator_limit(board)} collaborators. "
-            "The board owner can upgrade to Pro for unlimited collaborators.",
+            f"The board owner has reached the limit of {_collaborator_limit(board)} collaborators, shared across all "
+            "of their boards. They can remove people from a board or upgrade to Pro for unlimited collaborators.",
         )
 
 
@@ -177,7 +187,7 @@ _LOCK_ALLOWED = re.compile(r"^/api/boards/\d+(/members/\d+|/invites(/\d+)?|/leav
 def _board_over_limit(board: models.Board, db: Session) -> Optional[int]:
     """The limit, if the board has more collaborators than it allows (for example after a Pro trial ended)."""
     limit = _collaborator_limit(board)
-    return limit if limit is not None and _collaborator_count(board, db) > limit else None
+    return limit if limit is not None and _owner_collaborator_total(board.owner_id, db) > limit else None
 
 
 def _assert_not_locked(board_id: int, db: Session):
@@ -189,8 +199,8 @@ def _assert_not_locked(board_id: int, db: Session):
     board = db.get(models.Board, board_id)
     limit = _board_over_limit(board, db) if board else None
     if limit is not None:
-        raise HTTPException(403, f"This board is locked: it has more than {limit} collaborators, the limit without Pro. "
-                                 f"The owner can remove people until there are {limit} or fewer, or get Pro, to unlock it.")
+        raise HTTPException(403, f"This board is read-only: its owner has more than {limit} collaborators across their boards, "
+                                 f"the limit without Pro. The owner can remove people until there are {limit} or fewer, or get Pro.")
 
 
 def _check_perm(board_id: int, user: models.User, field: str, db: Session):
@@ -204,20 +214,39 @@ def _check_perm(board_id: int, user: models.User, field: str, db: Session):
     if not member:
         raise HTTPException(403, DEMO_READONLY if _is_demo_board(board_id, db) else "Not a board member")
     _assert_not_locked(board_id, db)
-    if member.role in ("owner", "admin"):
+    board_owner = db.query(models.Board.owner_id).filter(models.Board.id == board_id).scalar()
+    if member.role == "owner" or user.id == board_owner:
         return
-    if member.custom_role_id:   # an owner-defined role replaces the generic member permissions
+    if not _member_perms(member, board_id, db).get(field, True):
+        raise HTTPException(403, f"You don’t have permission to {PERM_LABELS.get(field, 'do this')} on this board. Ask the board owner.")
+
+
+PERM_FIELDS = ("can_add_list", "can_delete_list", "can_add_card", "can_delete_card", "can_edit_card", "can_assign_members",
+               "can_manage_labels", "can_manage_members", "can_invite", "can_edit_board")
+PERM_LABELS = {
+    "can_add_list": "add or rename lists", "can_delete_list": "archive or delete lists", "can_add_card": "add cards",
+    "can_delete_card": "delete cards", "can_edit_card": "edit cards", "can_assign_members": "assign people to cards",
+    "can_manage_labels": "manage labels and priorities", "can_manage_members": "remove members",
+    "can_invite": "invite people", "can_edit_board": "edit the board's name, description and cover",
+}
+
+
+def _member_perms(member: models.BoardMember, board_id: int, db: Session) -> dict:
+    """What a plain member may do: their custom role (or the board's member defaults), then their personal exceptions."""
+    base = None
+    if member.role == "admin":   # admins follow the board's (editable) Admin role
+        perm = _get_or_create_perm(board_id, "admin", db)
+        base = {f: bool(getattr(perm, f)) for f in PERM_FIELDS}
+    elif member.custom_role_id:
         role = db.query(models.BoardRole).filter(models.BoardRole.id == member.custom_role_id).first()
         if role:
-            if not getattr(role, field, True):
-                raise HTTPException(403, f"Your role ({role.name}) doesn’t allow this")
-            return
-    perm = db.query(models.BoardPermission).filter(
-        models.BoardPermission.board_id == board_id,
-        models.BoardPermission.role == "member",
-    ).first()
-    if perm and not getattr(perm, field, True):
-        raise HTTPException(403, "Permission denied")
+            base = {f: bool(getattr(role, f, False)) for f in PERM_FIELDS}
+    if base is None:
+        perm = db.query(models.BoardPermission).filter(
+            models.BoardPermission.board_id == board_id, models.BoardPermission.role == "member").first()
+        base = {f: bool(getattr(perm, f)) if perm is not None else _PERM_DEFAULTS["member"].get(f, False) for f in PERM_FIELDS}
+    base.update({k: v for k, v in member.overrides.items() if k in PERM_FIELDS})
+    return base
 
 
 # ── Audit trail / notifications / priorities helpers ─────────────────────────
@@ -658,6 +687,7 @@ def get_deadlines(db: Session = Depends(get_db), current_user: models.User = Dep
 # ── Boards ────────────────────────────────────────────────────────────────────
 @app.get("/api/boards", response_model=List[schemas.BoardSummary])
 def list_boards(archived: bool = False, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    _purge_expired_archives(db)
     if not archived:
         demo_copy.ensure_copies(db, current_user)      # everyone gets a private copy of each demo board
     mine = (
@@ -708,8 +738,7 @@ def get_board(board_id: int, db: Session = Depends(get_db), current_user: models
 @app.put("/api/boards/{board_id}", response_model=schemas.BoardOut)
 def update_board(board_id: int, board_in: schemas.BoardUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
-    if board.owner_id != current_user.id:
-        raise HTTPException(403)
+    _check_perm(board_id, current_user, "can_edit_board", db)
     changed = []
     for k, v in board_in.model_dump(exclude_none=True).items():
         if getattr(board, k) != v:
@@ -751,15 +780,44 @@ def restore_board(board_id: int, db: Session = Depends(get_db), current_user: mo
 def delete_board(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     if board.owner_id != current_user.id:
-        raise HTTPException(403)
+        raise HTTPException(403, "Only the board owner can delete it")
+    if not board.is_archived:
+        raise HTTPException(400, "Archive the board first. Archived boards can be restored, or deleted for good.")
+    _purge_board_files(board)
+    _log_sys = (board.title, board.id)
     db.delete(board)
+    sysutil.syslog(db, current_user, "board.deleted", "board", _log_sys[1], _log_sys[0])
+    db.commit()
+
+
+ARCHIVE_KEEP_DAYS = 30
+_last_archive_purge = [0.0]
+
+
+def _purge_expired_archives(db: Session):
+    """Boards archived for more than 30 days are deleted for good. Runs at most every 10 minutes per server,
+    piggy-backing on board list requests (no background jobs, so it also works on Vercel)."""
+    import time
+    if time.monotonic() - _last_archive_purge[0] < 600:
+        return
+    _last_archive_purge[0] = time.monotonic()
+    now = datetime.now(timezone.utc)
+    # boards archived before we recorded the date start their 30 days now
+    db.query(models.Board).filter(models.Board.is_archived.is_(True), models.Board.archived_at.is_(None)).update(
+        {"archived_at": now}, synchronize_session=False)
+    old = db.query(models.Board).filter(models.Board.is_archived.is_(True),
+                                        models.Board.archived_at < now - timedelta(days=ARCHIVE_KEEP_DAYS)).all()
+    for b in old:
+        _purge_board_files(b)
+        sysutil.syslog(db, None, "board.auto_deleted", "board", b.id, b.title, f"archived over {ARCHIVE_KEEP_DAYS} days")
+        db.delete(b)
     db.commit()
 
 
 @app.post("/api/boards/{board_id}/cover", response_model=schemas.BoardSummary)
 def upload_board_cover(board_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
-    _assert_board_member(board_id, current_user, db)
+    _check_perm(board_id, current_user, "can_edit_board", db)
     ext = os.path.splitext(file.filename or "")[1].lower()
     if ext not in {".jpg", ".jpeg", ".png", ".webp", ".gif"}:
         raise HTTPException(400, "Unsupported file type")
@@ -779,7 +837,7 @@ def upload_board_cover(board_id: int, file: UploadFile = File(...), db: Session 
 @app.delete("/api/boards/{board_id}/cover", status_code=204)
 def remove_board_cover(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
-    _assert_board_member(board_id, current_user, db)
+    _check_perm(board_id, current_user, "can_edit_board", db)
     if board.cover_image_url:
         storage.delete(board.cover_image_url)
     board.cover_image_url = None
@@ -819,15 +877,31 @@ def add_board_member(board_id: int, body: schemas.BoardMemberAdd, db: Session = 
 
 @app.put("/api/boards/{board_id}/members/{user_id}", response_model=schemas.BoardMemberOut)
 def update_board_member(board_id: int, user_id: int, body: schemas.BoardMemberUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
-    _get_board_or_404(board_id, db)
+    board = _get_board_or_404(board_id, db)
     _assert_board_admin(board_id, current_user, db)
+    if body.role not in ("owner", "admin", "member"):
+        raise HTTPException(400, "Role must be owner, admin or member")
     member = db.query(models.BoardMember).filter(
         models.BoardMember.board_id == board_id,
         models.BoardMember.user_id == user_id,
     ).first()
     if not member:
         raise HTTPException(404, "Member not found")
-    old_role, member.role = member.role, body.role
+    is_owner = board.owner_id == current_user.id or current_user.is_admin
+    if user_id == board.owner_id:
+        raise HTTPException(400, "The owner's role can't be changed. Make someone else the owner instead.")
+    if (body.role == "owner" or member.role == "admin") and not is_owner:
+        raise HTTPException(403, "Only the board owner can change an admin's role or hand the board over")
+    old_role = member.role
+    if body.role == "owner":
+        # hand the board over: the old owner stays on as an admin
+        old = db.query(models.BoardMember).filter(models.BoardMember.board_id == board_id,
+                                                  models.BoardMember.user_id == board.owner_id).first()
+        if old:
+            old.role = "admin"
+        board.owner_id = user_id
+        member.custom_role_id = None
+    member.role = body.role
     if body.role == "admin":
         member.custom_role_id = None
     target = db.query(models.User).filter(models.User.id == user_id).first()
@@ -835,6 +909,37 @@ def update_board_member(board_id: int, user_id: int, body: schemas.BoardMemberUp
     db.commit()
     db.refresh(member)
     manager.send(board_id, {"type": "member_updated", "user_id": user_id, "role": body.role})
+    return member
+
+
+@app.put("/api/boards/{board_id}/members/{user_id}/permissions", response_model=schemas.BoardMemberOut)
+def update_member_permissions(board_id: int, user_id: int, body: schemas.MemberPermsUpdate, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    """Give one person exceptions to their role: allow or block single actions just for them."""
+    board = _get_board_or_404(board_id, db)
+    _assert_board_admin(board_id, current_user, db)
+    member = db.query(models.BoardMember).filter(models.BoardMember.board_id == board_id,
+                                                 models.BoardMember.user_id == user_id).first()
+    if not member:
+        raise HTTPException(404, "Member not found")
+    if member.role == "owner" or user_id == board.owner_id:
+        raise HTTPException(400, "The owner can always do everything")
+    if member.role == "admin" and board.owner_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(403, "Only the board owner can change an admin's permissions")
+    cur = member.overrides
+    for k, v in (body.overrides or {}).items():
+        if k not in PERM_FIELDS:
+            raise HTTPException(400, f"Unknown permission: {k}")
+        if v is None:
+            cur.pop(k, None)
+        else:
+            cur[k] = bool(v)
+    member.perm_overrides = _json.dumps(cur) if cur else None
+    target = db.get(models.User, user_id)
+    _log(db, board_id, current_user, "member.permissions", "member", user_id, target.full_name if target else "",
+         ", ".join(f"{k}={'on' if v else 'off'}" for k, v in cur.items()) or "back to their role")
+    db.commit()
+    db.refresh(member)
+    manager.send(board_id, {"type": "member_updated", "user_id": user_id})
     return member
 
 
@@ -848,6 +953,8 @@ def remove_board_member(board_id: int, user_id: int, db: Session = Depends(get_d
         models.BoardMember.board_id == board_id,
         models.BoardMember.user_id == user_id,
     ).first()
+    if member and member.role == "admin" and board.owner_id != current_user.id and not current_user.is_admin:
+        raise HTTPException(403, "Only the board owner can remove an admin")
     if not member:
         raise HTTPException(404, "Member not found")
     target = db.query(models.User).filter(models.User.id == user_id).first()
@@ -859,8 +966,8 @@ def remove_board_member(board_id: int, user_id: int, db: Session = Depends(get_d
 
 # ── Board Permissions ─────────────────────────────────────────────────────────
 _PERM_DEFAULTS = {
-    "admin":  dict(can_add_list=True,  can_delete_list=True,  can_add_card=True,  can_delete_card=True,  can_edit_card=True,  can_assign_members=True,  can_manage_labels=True,  can_manage_members=True,  can_invite=True),
-    "member": dict(can_add_list=False, can_delete_list=False, can_add_card=True,  can_delete_card=False, can_edit_card=True,  can_assign_members=False, can_manage_labels=False, can_manage_members=False, can_invite=True),
+    "admin":  dict(can_add_list=True,  can_delete_list=True,  can_add_card=True,  can_delete_card=True,  can_edit_card=True,  can_assign_members=True,  can_manage_labels=True,  can_manage_members=True,  can_invite=True, can_edit_board=True),
+    "member": dict(can_add_list=False, can_delete_list=False, can_add_card=True,  can_delete_card=False, can_edit_card=True,  can_assign_members=False, can_manage_labels=False, can_manage_members=False, can_invite=True, can_edit_board=False),
 }
 
 
@@ -951,8 +1058,9 @@ def revoke_invite(board_id: int, invite_id: int, db: Session = Depends(get_db), 
 def get_collaborator_quota(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
     board = _get_board_or_404(board_id, db)
     _assert_board_member(board_id, current_user.id, db)
-    used, limit = _collaborator_count(board, db), _collaborator_limit(board)
-    return {"used": used, "limit": limit, "locked": limit is not None and used > limit}
+    used, limit = _owner_collaborator_total(board.owner_id, db), _collaborator_limit(board)
+    return {"used": used, "limit": limit, "locked": limit is not None and used > limit,
+            "board_used": _collaborator_count(board, db)}
 
 
 # ── Public invite endpoints ───────────────────────────────────────────────────

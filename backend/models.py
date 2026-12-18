@@ -81,9 +81,19 @@ class BoardMember(Base):
     user_id   = Column(BigInteger, ForeignKey("users.id",  ondelete="CASCADE"), primary_key=True)
     role      = Column(String(20), nullable=False, default="member")
     custom_role_id = Column(BigInteger, ForeignKey("board_roles.id", ondelete="SET NULL"), nullable=True)   # owner-defined role
+    perm_overrides = Column(Text, nullable=True)   # JSON {"can_add_list": true, ...}: this person's exceptions to their role
     joined_at = Column(DateTime(timezone=True), default=datetime.utcnow)
     board     = relationship("Board", back_populates="members")
     user      = relationship("User",  back_populates="board_memberships")
+
+    @property
+    def overrides(self) -> dict:
+        import json
+        try:
+            data = json.loads(self.perm_overrides or "{}")
+            return {k: bool(v) for k, v in data.items()} if isinstance(data, dict) else {}
+        except ValueError:
+            return {}
 
 
 class BoardInvite(Base):
@@ -200,6 +210,7 @@ class BoardPermission(Base):
     can_manage_labels   = Column(Boolean, default=False, nullable=False)
     can_invite          = Column(Boolean, default=True, nullable=False)
     can_manage_members  = Column(Boolean, default=False, nullable=False)
+    can_edit_board      = Column(Boolean, default=False, nullable=False)
     board = relationship("Board", back_populates="permissions")
 
 
@@ -352,6 +363,7 @@ class BoardRole(Base):
     can_manage_members = Column(Boolean, nullable=False, default=False)
     can_invite         = Column(Boolean, nullable=False, default=True)
     can_merge_cards    = Column(Boolean, nullable=False, default=False)   # sees duplicate alerts, can merge/dismiss
+    can_edit_board     = Column(Boolean, nullable=False, default=False)
     created_at         = Column(DateTime(timezone=True), default=datetime.utcnow)
 
 
