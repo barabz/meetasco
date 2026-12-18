@@ -21,10 +21,11 @@ export interface BoardRole {
   can_manage_members: boolean;
   can_invite: boolean;
   can_merge_cards: boolean;
+  can_edit_board?: boolean;
 }
 export interface RoleMember { user: User; role: string; custom_role_id?: number | null }
 
-type PermKey = 'can_add_list' | 'can_delete_list' | 'can_add_card' | 'can_delete_card' | 'can_edit_card' | 'can_assign_members' | 'can_manage_labels' | 'can_manage_members' | 'can_invite' | 'can_merge_cards';
+type PermKey = 'can_add_list' | 'can_delete_list' | 'can_add_card' | 'can_delete_card' | 'can_edit_card' | 'can_assign_members' | 'can_manage_labels' | 'can_manage_members' | 'can_invite' | 'can_merge_cards' | 'can_edit_board';
 const PERMS: { key: PermKey; label: string; group: string }[] = [
   { key: 'can_add_card', label: 'Add cards', group: 'Cards' },
   { key: 'can_edit_card', label: 'Edit & move cards', group: 'Cards' },
@@ -33,8 +34,9 @@ const PERMS: { key: PermKey; label: string; group: string }[] = [
   { key: 'can_add_list', label: 'Add lists', group: 'Lists' },
   { key: 'can_delete_list', label: 'Delete lists', group: 'Lists' },
   { key: 'can_manage_labels', label: 'Manage labels', group: 'Board' },
+  { key: 'can_edit_board', label: 'Edit the board', group: 'Board' },
   { key: 'can_invite', label: 'Create invite links', group: 'Board' },
-  { key: 'can_manage_members', label: 'Add & remove members', group: 'Board' },
+  { key: 'can_manage_members', label: 'Remove members', group: 'Board' },
   { key: 'can_merge_cards', label: 'Review & merge duplicates', group: 'Board' },
 ];
 const COLORS = ['#0F6E61', '#2F6FE4', '#8B5CF6', '#CF2F68', '#E2A30B', '#FF7A1A', '#15834A', '#64748B'];
@@ -42,7 +44,7 @@ const COLORS = ['#0F6E61', '#2F6FE4', '#8B5CF6', '#CF2F68', '#E2A30B', '#FF7A1A'
 const blank = (): Omit<BoardRole, 'id' | 'board_id' | 'position' | 'member_count'> => ({
   name: '', color: COLORS[0], description: '',
   can_add_list: false, can_delete_list: false, can_add_card: true, can_delete_card: false, can_edit_card: true,
-  can_assign_members: false, can_manage_labels: false, can_manage_members: false, can_invite: true, can_merge_cards: false,
+  can_assign_members: false, can_manage_labels: false, can_manage_members: false, can_invite: true, can_merge_cards: false, can_edit_board: false,
 });
 
 const errText = (e: unknown, fb: string) => (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail || fb;
@@ -53,10 +55,11 @@ interface Props {
   roles: BoardRole[];
   members: RoleMember[];
   onChanged: () => void;         // reload roles + members
+  hidePeople?: boolean;          // the Members window lists people itself
 }
 
 /** Owner-defined roles: create roles with their own permissions, then put people in them. */
-export default function RolesPanel({ boardId, canManage, roles, members, onChanged }: Props) {
+export default function RolesPanel({ boardId, canManage, roles, members, onChanged, hidePeople }: Props) {
   const [editing, setEditing] = useState<number | 'new' | null>(null);
   const [draft, setDraft] = useState(blank());
   const [busy, setBusy] = useState(false);
@@ -165,7 +168,7 @@ export default function RolesPanel({ boardId, canManage, roles, members, onChang
         )}
       </section>
 
-      <section>
+      {!hidePeople && <section>
         <header className="roles-head"><h4>People</h4><small>{members.length}</small></header>
         <ul className="roles-people">
           {sorted.map((m) => {
@@ -190,7 +193,7 @@ export default function RolesPanel({ boardId, canManage, roles, members, onChang
           })}
         </ul>
         {!canManage && <p className="roles-note"><Lock size={11} /> Only the board owner can change roles.</p>}
-      </section>
+      </section>}
     </div>
   );
 }

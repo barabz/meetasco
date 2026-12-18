@@ -370,6 +370,35 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
     return () => el.removeEventListener('wheel', onWheel);
   }, []);
 
+  // Like Trello: hold the left mouse button on an empty part of the board and drag to scroll sideways.
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el) return;
+    const SKIP = '.kanban-card, .column-header, button, a, input, textarea, select, label, [contenteditable="true"], [role="menu"], .add-list-pop, .board-create-form';
+    const onDown = (e: MouseEvent) => {
+      if (e.button !== 0 || (e.target as HTMLElement).closest(SKIP)) return;
+      const startX = e.clientX, startLeft = el.scrollLeft;
+      let moved = false;
+      const onMove = (ev: MouseEvent) => {
+        const dx = ev.clientX - startX;
+        if (!moved && Math.abs(dx) < 4) return;          // a plain click stays a click
+        moved = true;
+        el.classList.add('is-panning');
+        el.scrollLeft = startLeft - dx;
+        ev.preventDefault();
+      };
+      const onUp = () => {
+        el.classList.remove('is-panning');
+        window.removeEventListener('mousemove', onMove);
+        window.removeEventListener('mouseup', onUp);
+      };
+      window.addEventListener('mousemove', onMove);
+      window.addEventListener('mouseup', onUp);
+    };
+    el.addEventListener('mousedown', onDown);
+    return () => el.removeEventListener('mousedown', onDown);
+  }, []);
+
   return (
     <div
       className="kanban-board"

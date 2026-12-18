@@ -47,6 +47,7 @@ class BoardMemberOut(BaseModel):
     user: UserOut
     role: str
     custom_role_id: Optional[int] = None
+    overrides: dict = {}          # this person's exceptions to their role, e.g. {"can_add_list": true}
     joined_at: datetime
     model_config = {"from_attributes": True}
 
@@ -57,7 +58,11 @@ class BoardMemberAdd(BaseModel):
 
 
 class BoardMemberUpdate(BaseModel):
-    role: str
+    role: str                     # "owner" (hand the board over), "admin" or "member"
+
+
+class MemberPermsUpdate(BaseModel):
+    overrides: dict               # {"can_add_list": true | false | null}; null removes the exception
 
 
 # ── Board Invites ─────────────────────────────────────────────────────────────
@@ -95,6 +100,7 @@ class CollaboratorQuota(BaseModel):
     used: int
     limit: Optional[int]  # None = unlimited
     locked: bool = False  # more people than the limit (e.g. after Pro ended): read-only until people are removed
+    board_used: int = 0   # people on this board (used counts every board the owner has)
 
 
 # ── System admin ──────────────────────────────────────────────────────────────
@@ -409,6 +415,7 @@ class BoardSummary(BaseModel):
     owner_name: Optional[str] = None
     owner_color: Optional[str] = None
     is_archived: bool = False
+    archived_at: Optional[datetime] = None
     is_demo: bool = False
     created_at: datetime
     model_config = {"from_attributes": True}
@@ -428,6 +435,7 @@ class BoardPermissionOut(BaseModel):
     can_manage_labels: bool
     can_manage_members: bool
     can_invite: bool = True
+    can_edit_board: bool = False
     model_config = {"from_attributes": True}
 
 
@@ -441,6 +449,7 @@ class BoardPermissionUpdate(BaseModel):
     can_manage_labels: Optional[bool] = None
     can_manage_members: Optional[bool] = None
     can_invite: Optional[bool] = None
+    can_edit_board: Optional[bool] = None
 
 
 # ── Reorder ───────────────────────────────────────────────────────────────────
@@ -506,6 +515,7 @@ class BoardRoleIn(BaseModel):
     can_manage_members: bool = False
     can_invite: bool = True
     can_merge_cards: bool = False
+    can_edit_board: bool = False
 
 
 class BoardRoleOut(BoardRoleIn):

@@ -1,6 +1,6 @@
 import { useState, useEffect, useMemo } from 'react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Plus, X, Clock, Star, Archive, RotateCcw } from 'lucide-react';
+import { Plus, X, Clock, Star, Archive, RotateCcw, Trash2 } from 'lucide-react';
 import api from '../api/client';
 import type { BoardSummary } from '../types';
 import { useAuth } from '../context/AuthContext';
@@ -53,6 +53,11 @@ function BoardGrid({ boards, onNavigate, actions }: { boards: BoardSummary[]; on
   );
 }
 
+const daysLeft = (archivedAt: string) => {
+  const left = Math.ceil((new Date(archivedAt).getTime() + 30 * 864e5 - Date.now()) / 864e5);
+  return left <= 0 ? 'soon' : left === 1 ? 'in 1 day' : `in ${left} days`;
+};
+
 const initials = (name: string) => name.split(/\s+/).filter(Boolean).map((w) => w[0]).join('').slice(0, 2).toUpperCase();
 
 function greeting() {
@@ -79,6 +84,17 @@ export default function HomePage() {
     if (next) {
       const { data } = await api.get<BoardSummary[]>('/api/boards?archived=true');
       setArchived(data);
+    }
+  };
+
+  const deleteBoard = async (b: BoardSummary) => {
+    if (!confirm(`Delete "${b.title}" for good? Its lists, cards, comments and files are removed and can't be recovered.`)) return;
+    try {
+      await api.delete(`/api/boards/${b.id}`);
+      setArchived((prev) => (prev ?? []).filter((x) => x.id !== b.id));
+    } catch (e) {
+      const d = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      alert(d || 'Could not delete the board');
     }
   };
 
@@ -250,10 +266,16 @@ export default function HomePage() {
                     <div className="board-card-accent" style={{ background: b.color }} />
                     <div className="board-card-body">
                       <h3 className="board-card-title">{b.title}</h3>
+                      {b.archived_at && <p className="archived-note">Deleted automatically {daysLeft(b.archived_at)}</p>}
                       {b.owner_id === user?.id && (
-                        <button className="btn-ghost btn-sm" onClick={() => restoreBoard(b)}>
-                          <RotateCcw size={13} /> Restore
-                        </button>
+                        <div className="archived-actions">
+                          <button className="btn-ghost btn-sm" onClick={() => restoreBoard(b)}>
+                            <RotateCcw size={13} /> Restore
+                          </button>
+                          <button className="btn-ghost btn-sm archived-delete" onClick={() => deleteBoard(b)}>
+                            <Trash2 size={13} /> Delete forever
+                          </button>
+                        </div>
                       )}
                     </div>
                   </div>

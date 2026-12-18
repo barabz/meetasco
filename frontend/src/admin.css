@@ -46,21 +46,6 @@
 .admin-dot { width: 10px; height: 10px; border-radius: 50%; flex-shrink: 0; }
 .admin-empty { color: var(--text-3); font-size: 13px; padding: 12px 2px; }
 
-.admin-table-wrap {
-  background: var(--surface); border-radius: var(--radius);
-  box-shadow: var(--shadow-card); overflow-x: auto;
-}
-.admin-table { width: 100%; border-collapse: collapse; font-size: 13px; }
-.admin-table th {
-  text-align: left; padding: 11px 12px;
-  font-size: 11.5px; font-weight: 600; text-transform: uppercase; letter-spacing: 0.04em;
-  color: var(--text-3); border-bottom: 1px solid var(--border); white-space: nowrap;
-}
-.admin-table td { padding: 11px 12px; border-bottom: 1px solid var(--border); color: var(--text); vertical-align: middle; }
-.admin-table tbody tr:last-child td { border-bottom: none; }
-.admin-table tbody tr:hover td { background: var(--surface-2); }
-.admin-muted { color: var(--text-2) !important; white-space: nowrap; }
-
 .admin-user { display: flex; align-items: center; gap: 10px; min-width: 170px; }
 .admin-user strong { display: flex; align-items: center; gap: 6px; font-weight: 600; }
 .admin-user small { display: block; color: var(--text-3); font-size: 12px; overflow-wrap: anywhere; }
@@ -107,7 +92,6 @@
 }
 .admin-board-name svg { color: var(--text-3); }
 .admin-subrow td { background: var(--surface-2); padding: 10px 14px 12px 40px; }
-.admin-table tbody tr.admin-subrow:hover td { background: var(--surface-2); }
 .admin-member-chips { display: flex; flex-wrap: wrap; gap: 8px; }
 .admin-member-chip {
   display: inline-flex; align-items: center; gap: 6px;
@@ -225,7 +209,6 @@ textarea.adm-input { resize: vertical; }
 .adm-bars-track i { display: block; height: 100%; background: var(--purple); border-radius: 99px; }
 .adm-bars-val { color: var(--text-2); white-space: nowrap; }
 .adm-bars-val small { color: var(--text-3); }
-.admin-section h2 + .admin-table-wrap, .admin-section > h2 { margin-top: 24px; }
 
 .adm-settings { display: grid; grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); gap: 14px; padding-bottom: 70px; align-items: start; }
 .adm-card { display: flex; flex-direction: column; gap: 10px; padding: 16px 18px; background: var(--surface); border-radius: var(--radius); box-shadow: var(--shadow-card); }
@@ -241,7 +224,6 @@ textarea.adm-input { resize: vertical; }
 .admin-toggle, .admin-toggle span { transition: background .25s, transform .25s var(--ease-out); }
 .admin-tab { transition: color .2s, border-color .2s, transform .2s; }
 .admin-tab:hover { transform: translateY(-1px); }
-.admin-table tbody tr { transition: background .15s; }
 .admin-subrow > td > * { animation: slideDown .25s var(--ease-out) both; }
 .admin-header-icon { animation: floaty 4s ease-in-out infinite; }
 .admin-empty:where(:only-child) { background: linear-gradient(90deg, transparent 20%, rgba(232,146,110,0.14) 50%, transparent 80%); background-size: 200% 100%; animation: shimmer 1.6s linear infinite; border-radius: var(--radius-sm); }
@@ -259,10 +241,6 @@ textarea.adm-input { resize: vertical; }
 .admin-header p { font-size: 13.5px !important; color: var(--text-3) !important; margin-top: 2px; }
 .admin-overview > .admin-section { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 20px 22px; box-shadow: var(--shadow-sm); }
 .admin-overview .admin-section h2 { font-size: 16px; font-weight: 650; }
-.admin-table-wrap { background: var(--surface); border: 1px solid var(--border); border-radius: 18px; padding: 6px 6px 10px; box-shadow: var(--shadow-sm); }
-.admin-table th { font-size: 12px !important; font-weight: 600 !important; color: var(--text-3) !important; text-transform: none !important; letter-spacing: 0 !important; }
-.admin-table tbody tr { transition: background .15s; }
-.admin-table tbody tr:hover { background: var(--surface-2); }
 .adm-chart, .adm-card { border-radius: 18px !important; border: 1px solid var(--border) !important; box-shadow: var(--shadow-sm) !important; background: var(--surface) !important; }
 .adm-alert { border-radius: 14px !important; }
 @media (max-width: 720px) {
@@ -316,7 +294,6 @@ textarea.adm-input { resize: vertical; }
 .ins-legend { display: flex; flex-wrap: wrap; gap: 6px 16px; margin-top: 8px; font-size: 12px; color: var(--text-2); }
 .ins-legend span { display: inline-flex; align-items: center; gap: 6px; }
 .ins-legend i { width: 10px; height: 3px; border-radius: 2px; }
-.ins-legend i.dash { background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 5px) !important; color: var(--ch-3); }
 
 /* bars */
 .ins-bars { display: flex; flex-direction: column; }
@@ -417,21 +394,12 @@ textarea.adm-input { resize: vertical; }
 @media (max-width: 640px) { .ins-status-list { grid-template-columns: 1fr; } .ins-tr { grid-template-columns: minmax(0, 2fr) repeat(2, minmax(0, .7fr)) minmax(0, 1fr); } .ins-tr > :nth-child(4) { display: none; }
 }
 @media (prefers-reduced-motion: reduce) { .ins-line, .ins-bar span, .ins-hbars-track i, .ins-stack-bar i, .ins-kpi, .ins-panel { animation: none !important; } }
-.fb-kind-ic { flex-shrink: 0; }
-.fb-status { font-size: 11.5px; font-weight: 700; padding: 3px 9px; border-radius: 999px; white-space: nowrap; border: 1px solid transparent; background: var(--surface-2); color: var(--text-2); }
 .afb-stats { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; }
 .afb-stat { padding: 12px 14px; border-radius: 14px; background: var(--surface); border: 1px solid var(--border); display: flex; flex-direction: column; gap: 2px; }
 .afb-stat b { font-size: 24px; font-weight: 750; font-variant-numeric: tabular-nums; }
 .afb-stat span { font-size: 12.5px; color: var(--text-3); font-weight: 600; }
 .afb-filters { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
-.afb-seg { display: inline-flex; flex-wrap: wrap; padding: 3px; border-radius: 11px; background: var(--surface-2); }
-.afb-seg button { display: inline-flex; align-items: center; gap: 6px; font: inherit; font-size: 13px; font-weight: 600; border: none; background: none; color: var(--text-3); padding: 6px 11px; border-radius: 8px; cursor: pointer; }
-.afb-seg button.on { background: var(--surface); color: var(--text); box-shadow: var(--shadow-sm); }
-.afb-seg button i { font-style: normal; font-size: 11px; font-weight: 700; padding: 0 6px; border-radius: 99px; background: var(--surface-3, var(--border)); }
 .afb-kind { width: auto; }
-.afb-search { flex: 1; min-width: 200px; display: flex; align-items: center; gap: 8px; padding: 0 12px; height: 36px; border-radius: 10px; border: 1px solid var(--border-2, var(--border)); background: var(--surface); color: var(--text-3); }
-.afb-search input { flex: 1; border: none; outline: none; background: none; font: inherit; font-size: 13.5px; color: var(--text); }
-.afb-search:focus-within { border-color: var(--brand); }
 .afb-empty { display: flex; flex-direction: column; align-items: center; gap: 8px; padding: 48px; color: var(--text-3); background: var(--surface); border: 1px dashed var(--border); border-radius: 16px; }
 .afb-panes { display: grid; grid-template-columns: minmax(260px, 360px) minmax(0, 1fr); gap: 14px; align-items: start; }
 .afb-list { list-style: none; margin: 0; padding: 6px; display: flex; flex-direction: column; gap: 2px; background: var(--surface); border: 1px solid var(--border); border-radius: 16px; max-height: 70vh; overflow-y: auto; }
@@ -455,24 +423,12 @@ textarea.adm-input { resize: vertical; }
 .afb-body { font-size: 14.5px; line-height: 1.65; padding: 14px 16px; border-radius: 12px; background: var(--surface-2); max-height: 55vh; overflow-y: auto; }
 .afb-actions { display: flex; flex-direction: column; gap: 10px; border-top: 1px solid var(--border); padding-top: 14px; }
 .afb-status-pick { display: flex; flex-wrap: wrap; gap: 6px; }
-.afb-status-pick .fb-status { cursor: pointer; font-size: 12.5px; padding: 5px 12px; opacity: .55; }
-.afb-status-pick .fb-status.on { opacity: 1; box-shadow: inset 0 0 0 1.5px currentColor; }
-.afb-status-pick .fb-status:hover:not(:disabled) { opacity: 1; }
-.afb-status-pick .fb-status:disabled { cursor: default; }
 .afb-note { display: flex; flex-direction: column; gap: 6px; font-size: 13px; font-weight: 650; color: var(--text-2); }
 .afb-note small { font-weight: 500; color: var(--text-3); margin-left: 4px; }
 .afb-note textarea { resize: vertical; font: inherit; font-size: 14px; }
 .afb-actions > .btn-primary { align-self: flex-end; display: inline-flex; align-items: center; gap: 6px; }
 @media (max-width: 1000px) { .afb-panes { grid-template-columns: 1fr; } .afb-stats { grid-template-columns: repeat(3, 1fr); } .afb-detail { position: static; } }
 .adm-demo-row { margin-bottom: 10px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); }
-.ebm-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border); }
-.ebm-head h2 { display: flex; align-items: center; gap: 8px; font-size: 17px; font-weight: 750; }
-.ebm-head h2 svg { color: var(--brand); }
-.ebm-body { padding: 16px 18px; display: flex; flex-direction: column; gap: 14px; }
-.ebm-field { display: flex; flex-direction: column; gap: 6px; }
-.ebm-field > span { font-size: 13px; font-weight: 650; color: var(--text-2); }
-.ebm-field small { font-weight: 500; color: var(--text-3); margin-left: 4px; }
-.ebm-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
 .bk-warn { margin: 0; padding: 10px 12px; border-radius: 10px; background: color-mix(in srgb, var(--red) 9%, transparent); color: var(--text); font-size: 13.5px; line-height: 1.5; }
 .bk-safe { margin: 0; display: flex; align-items: center; gap: 7px; font-size: 13px; color: var(--text-2); }
 .bk-safe svg { color: #2f9e63; flex-shrink: 0; }

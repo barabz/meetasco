@@ -161,6 +161,7 @@ export interface BoardSummary {
   owner_name?: string | null;
   owner_color?: string | null;
   is_archived?: boolean;
+  archived_at?: string | null;
   /** shown to every account; view-only for people who aren't members */
   is_demo?: boolean;
   created_at: string;
@@ -179,6 +180,7 @@ export interface BoardPermission {
   can_manage_labels: boolean;
   can_manage_members: boolean;
   can_invite?: boolean;
+  can_edit_board?: boolean;
 }
 
 export interface UserPerms {
@@ -191,4 +193,5 @@ export interface UserPerms {
   can_manage_labels: boolean;
   can_manage_members: boolean;
   can_invite: boolean;
+  can_edit_board?: boolean;
 }

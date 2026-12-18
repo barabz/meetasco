@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef, useCallback } from 'react';
+import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
 import { X, Trash2, Check, MessageSquare, Send, Pencil, Paperclip, Download, Plus, Search, Tag, Lock, Flag, Archive, Palette, History, GitMerge } from 'lucide-react';
 import type { Card, User, List, Label, Comment, Attachment, UserPerms, Priority, Activity } from '../types';
@@ -6,7 +6,7 @@ import ChecklistSection from './ChecklistSection';
 import PriorityManager from './PriorityManager';
 import ActivityFeed from './ActivityFeed';
 import DescriptionView from './DescriptionView';
-import DescEditor from './DescEditor';
+import LiveDescEditor from './LiveDescEditor';
 import RevisionModal from './RevisionModal';
 import type { DescItem } from '../utils/descChecklist';
 import { useDuplicates } from './duplicates';
@@ -93,7 +93,25 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
   const [startDate, setStartDate] = useState(card.start_date ? card.start_date.slice(0, 10) : '');
   const [showPriority, setShowPriority] = useState(false);
   const [showCover, setShowCover] = useState(false);
+
+  // The priority and cover pickers open under their button; when that button is near the edge of the
+  // card window they would be cut off, so slide them back inside the visible area.
+  useLayoutEffect(() => {
+    for (const sel of ['.prio-popover', '.cover-popover']) {
+      const pop = document.querySelector<HTMLElement>(sel);
+      if (!pop) continue;
+      pop.style.left = '0px';
+      let box: HTMLElement | null = pop.parentElement;
+      while (box && getComputedStyle(box).overflowX === 'visible' && getComputedStyle(box).overflowY === 'visible') box = box.parentElement;
+      const bounds = (box ?? document.body).getBoundingClientRect();
+      const r = pop.getBoundingClientRect();
+      const tooFar = r.right - (Math.min(bounds.right, window.innerWidth) - 10);
+      if (tooFar > 0) pop.style.left = `${-Math.min(tooFar, r.left - Math.max(bounds.left, 0) - 10)}px`;
+    }
+  }, [showPriority, showCover]);
   const [editingDesc, setEditingDesc] = useState(!card.description);
+  const [descCursor, setDescCursor] = useState<number | null>(null);   // where to put the cursor when editing opens
+  const [descAnchor, setDescAnchor] = useState<number | null>(null);   // where on screen the person clicked
   const [revItem, setRevItem] = useState<DescItem | null>(null);
   const commentLock = useRef(false);
   const dupCtx = useDuplicates();
@@ -712,16 +730,18 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
               <div className="desc-label-row">
                 <label className="field-label">Description</label>
                 {canEditCard && !editingDesc && (
-                  <button className="btn-ghost btn-sm" onClick={() => setEditingDesc(true)}><Pencil size={13} /> Edit</button>
+                  <button className="btn-ghost btn-sm" onClick={() => { setDescCursor(null); setDescAnchor(null); setEditingDesc(true); }}><Pencil size={13} /> Edit</button>
                 )}
                 {editingDesc && canEditCard && desc.trim() && (
                   <button className="btn-ghost btn-sm" onClick={() => { setEditingDesc(false); saveDesc(desc); }}><Check size={13} /> Done</button>
                 )}
               </div>
               {editingDesc && canEditCard ? (
-                <DescEditor
+                <LiveDescEditor
                   value={desc}
                   autoFocus={!!card.description}
+                  initialCursor={descCursor}
+                  anchorY={descAnchor}
                   onChange={setDesc}
                   onBlur={() => { if (desc.trim()) { setEditingDesc(false); if (desc !== card.description) saveDesc(desc); } }}
                 />
@@ -730,7 +750,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
                   desc={desc}
                   canEdit={canEditCard}
                   onChange={saveDesc}
-                  onEdit={() => setEditingDesc(true)}
+                  onEdit={(cursor, y) => { setDescCursor(cursor ?? null); setDescAnchor(y ?? null); setEditingDesc(true); }}
                   onOpenItem={setRevItem}
                 />
               ) : (

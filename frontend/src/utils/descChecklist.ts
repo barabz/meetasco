@@ -30,7 +30,7 @@ export interface DescItem {
   notes: Note[];          // one per revision header (kept for badges)
   subs: SubItem[];        // every revision check
 }
-export type Block = { kind: 'md'; text: string } | { kind: 'check'; item: DescItem };
+export type Block = { kind: 'md'; text: string; start: number } | { kind: 'check'; item: DescItem };
 
 const TOP = /^ ?(?:[-*]\s+)?\[( |x|X)?\]\s?(.*)$/;
 const CHILD = /^ {2}/;
@@ -50,11 +50,12 @@ export function parseDescription(desc: string): Block[] {
   const lines = splitLines(desc);
   const blocks: Block[] = [];
   let md: string[] = [];
-  const flush = () => { if (md.length) { blocks.push({ kind: 'md', text: md.join('\n') }); md = []; } };
+  let mdStart = 0;   // line where the current text block begins (lets a click open the editor at that spot)
+  const flush = () => { if (md.length) { blocks.push({ kind: 'md', text: md.join('\n'), start: mdStart }); md = []; } };
 
   for (let i = 0; i < lines.length; i++) {
     const m = lines[i].match(TOP);
-    if (!m) { md.push(lines[i]); continue; }
+    if (!m) { if (!md.length) mdStart = i; md.push(lines[i]); continue; }
     flush();
     const item: DescItem = { line: i, checked: isOn(m[1]), text: m[2], end: i, revisions: [], notes: [], subs: [] };
     let cur: Revision | null = null;
