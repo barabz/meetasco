@@ -5560,3 +5560,11 @@ button.card-dup b { font-weight: 800; margin-left: 2px; }
   .board-controls > *, .board-controls-right { flex-shrink: 0; flex-wrap: nowrap !important; width: auto !important; }
   .board-controls .board-zoom { display: none; }
 }
+
+/* ═══ Invite panel: the Invite button now sits at the right end of the header, so the panel opens leftwards and stays on screen ═══ */
+.board-tool-group .invite-panel { left: auto; right: 0; max-width: min(380px, calc(100vw - 24px)); }
+/* board card ⋯ menu floats above the page so the card can't cut it off */
+.bcm-menu--floating { position: fixed; z-index: 1300; }
+/* board locked because it has more people than the free limit */
+.lock-banner { border-color: color-mix(in srgb, var(--red) 35%, var(--border)); background: color-mix(in srgb, var(--red) 7%, var(--surface)); }
+.lock-banner .demo-banner-ic { color: var(--red); background: color-mix(in srgb, var(--red) 12%, transparent); }

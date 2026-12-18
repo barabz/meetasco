@@ -98,7 +98,7 @@ export default function BoardDetailPage() {
   const [permsPanelOpen, setPermsPanelOpen] = useState(false);
   const [activeMemberId, setActiveMemberId] = useState<number | null>(null);
   const [invites, setInvites] = useState<BoardInvite[]>([]);
-  const [quota, setQuota] = useState<{ used: number; limit: number | null } | null>(null);
+  const [quota, setQuota] = useState<{ used: number; limit: number | null; locked?: boolean } | null>(null);
   const [inviteError, setInviteError] = useState('');
   const [copiedToken, setCopiedToken] = useState<string | null>(null);
   const [permissions, setPermissions] = useState<BoardPermission[]>([]);
@@ -1031,6 +1031,15 @@ export default function BoardDetailPage() {
             </div>
           </div>
         </div>
+
+        {quota?.locked && (
+          <div className="demo-banner lock-banner" role="alert">
+            <span className="demo-banner-ic"><Lock size={15} /></span>
+            <span><b>This board is read-only.</b> It has {quota.used} collaborators but the free plan allows {quota.limit}, because the Pro plan has ended.
+              {isOwner ? ' Remove people from the board, or get Pro, to unlock it.' : ' The board owner needs to remove people or get Pro to unlock it.'}</span>
+            {isOwner && <button className="btn-primary btn-sm" onClick={() => navigate('/billing')}>Get Pro</button>}
+          </div>
+        )}
 
         {isDemoViewer && (
           <div className="demo-banner" role="note">

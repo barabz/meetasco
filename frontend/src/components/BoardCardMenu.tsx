@@ -83,14 +83,34 @@ export default function BoardCardMenu({ board, isOwner, onOpen, onSaved, onArchi
   const [editing, setEditing] = useState(false);
   const [error, setError] = useState('');
   const ref = useRef<HTMLDivElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+  const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
+
+  // the card clips anything that sticks out of it, so the menu is drawn on top of the page, next to the button
+  const toggle = () => {
+    if (open) { setOpen(false); return; }
+    const r = btnRef.current?.getBoundingClientRect();
+    if (r) setPos({ top: r.bottom + 6, right: Math.max(8, window.innerWidth - r.right) });
+    setOpen(true);
+  };
 
   useEffect(() => {
     if (!open) return;
-    const close = (e: MouseEvent) => { if (!ref.current?.contains(e.target as Node)) setOpen(false); };
+    const close = (e: MouseEvent) => {
+      const t = e.target as Node;
+      if (!ref.current?.contains(t) && !menuRef.current?.contains(t)) setOpen(false);
+    };
+    const shut = () => setOpen(false);
+    window.addEventListener('scroll', shut, true);
+    window.addEventListener('resize', shut);
     const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') setOpen(false); };
     document.addEventListener('mousedown', close);
     document.addEventListener('keydown', esc);
-    return () => { document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc); };
+    return () => {
+      document.removeEventListener('mousedown', close); document.removeEventListener('keydown', esc);
+      window.removeEventListener('scroll', shut, true); window.removeEventListener('resize', shut);
+    };
   }, [open]);
 
   const archive = async () => {
@@ -102,11 +122,12 @@ export default function BoardCardMenu({ board, isOwner, onOpen, onSaved, onArchi
 
   return (
     <div className="bcm" ref={ref} onClick={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
-      <button className="bcm-btn" onClick={() => setOpen((v) => !v)} aria-label={`Options for ${board.title}`} aria-haspopup="menu" aria-expanded={open}>
+      <button ref={btnRef} className="bcm-btn" onClick={toggle} aria-label={`Options for ${board.title}`} aria-haspopup="menu" aria-expanded={open}>
         <MoreHorizontal size={16} />
       </button>
-      {open && (
-        <div className="bcm-menu" role="menu">
+      {open && pos && createPortal(
+        <div className="bcm-menu bcm-menu--floating" role="menu" ref={menuRef} style={{ top: pos.top, right: pos.right }}
+          onClick={(e) => e.stopPropagation()}>
           <button role="menuitem" onClick={() => { setOpen(false); onOpen(); }}><ExternalLink size={14} /> Open board</button>
           {isOwner ? (
             <>
@@ -114,7 +135,8 @@ export default function BoardCardMenu({ board, isOwner, onOpen, onSaved, onArchi
               <button role="menuitem" className="danger" onClick={archive}><Archive size={14} /> Archive board</button>
             </>
           ) : <p className="bcm-note">Only the board owner can edit or archive it.</p>}
-        </div>
+        </div>,
+        document.body,
       )}
       {error && <span className="bcm-err" role="alert">{error}</span>}
       {editing && <EditBoardModal board={board} onClose={() => setEditing(false)} onSaved={onSaved} />}

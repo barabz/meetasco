@@ -94,6 +94,7 @@ class InviteInfo(BaseModel):
 class CollaboratorQuota(BaseModel):
     used: int
     limit: Optional[int]  # None = unlimited
+    locked: bool = False  # more people than the limit (e.g. after Pro ended): read-only until people are removed
 
 
 # ── System admin ──────────────────────────────────────────────────────────────
@@ -114,6 +115,7 @@ class AdminUserUpdate(BaseModel):
     collaborator_limit: Optional[int] = None   # send null to go back to the system default
     pro_days: Optional[int] = None             # give (or extend) Pro by this many days
     clear_pro: Optional[bool] = None           # remove Pro
+    start_trial: Optional[bool] = None         # 30 days of Pro; when it ends, boards over the free limit lock
 
 
 class AdminPasswordReset(BaseModel):
