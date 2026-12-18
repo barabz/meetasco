@@ -59,6 +59,15 @@ class Board(Base):
     permissions = relationship("BoardPermission", back_populates="board", cascade="all, delete-orphan")
     priorities  = relationship("Priority", back_populates="board", order_by="Priority.position", cascade="all, delete-orphan")
 
+    # shown on the home page to group boards shared with you by their owner
+    @property
+    def owner_name(self):
+        return self.owner.full_name if self.owner else None
+
+    @property
+    def owner_color(self):
+        return self.owner.avatar_color if self.owner else None
+
 
 class BoardMember(Base):
     """Tracks which users belong to which boards and their role.

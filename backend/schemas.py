@@ -406,6 +406,8 @@ class BoardSummary(BaseModel):
     color: str
     cover_image_url: Optional[str] = None
     owner_id: int
+    owner_name: Optional[str] = None
+    owner_color: Optional[str] = None
     is_archived: bool = False
     is_demo: bool = False
     created_at: datetime

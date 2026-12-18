@@ -661,9 +661,10 @@ def list_boards(archived: bool = False, db: Session = Depends(get_db), current_u
     if not archived:
         demo_copy.ensure_copies(db, current_user)      # everyone gets a private copy of each demo board
     mine = (
-        db.query(models.Board)
+        db.query(models.Board).options(joinedload(models.Board.owner))
         .join(models.BoardMember, models.BoardMember.board_id == models.Board.id)
         .filter(models.BoardMember.user_id == current_user.id, models.Board.is_archived.is_(archived))
+        .order_by(models.Board.created_at, models.Board.id)
         .all()
     )
     return mine
