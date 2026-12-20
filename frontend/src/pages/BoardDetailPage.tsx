@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown, CircleHelp, MoreHorizontal, Users } from 'lucide-react';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown, CircleHelp, MoreHorizontal, Users, UserMinus } from 'lucide-react';
 import type { Board, Card, List, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import ListSettingsModal from '../components/ListSettingsModal';
 import { whenSaved } from '../utils/saveQueue';
@@ -28,7 +28,7 @@ import { trackBoardView } from './HomePage';
 import { useWebSocket } from '../hooks/useWebSocket';
 import type { WsMessage } from '../hooks/useWebSocket';
 import Loader from '../components/Loader';
-import { askConfirm } from '../utils/dialog';
+import { askConfirm, showAlert } from '../utils/dialog';
 
 interface BoardInvite {
   id: number;
@@ -496,6 +496,27 @@ export default function BoardDetailPage() {
     } catch { /* not critical */ }
   };
 
+  /** Who may remove whom: needs "Remove members"; never the owner or yourself; only the owner removes admins. */
+  const canRemoveMember = (m: BoardMember) => {
+    if (!board || !currentUser || isDemoViewer) return false;
+    if (m.user.id === board.owner_id || m.user.id === currentUser.id) return false;
+    if (!userPerms.can_manage_members) return false;
+    return m.role !== 'admin' || isOwner || !!currentUser.is_admin;
+  };
+  const removeMember = async (m: BoardMember) => {
+    const name = m.user.full_name || m.user.username;
+    if (!(await askConfirm({ title: `Remove ${name} from this board?`, message: 'They lose access straight away and are taken off their cards. You can invite them again later.', confirmLabel: 'Remove', danger: true }))) return;
+    try {
+      await api.delete(`/api/boards/${board!.id}/members/${m.user.id}`);
+      setActiveMemberId(null);
+      await reloadRoles();
+      reloadBoard();
+    } catch (e) {
+      const d = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      void showAlert(d || 'Please try again.', `Couldn't remove ${name}`);
+    }
+  };
+
   const reloadRoles = async () => {
     const forId = idRef.current;
     const [r, m] = await Promise.all([api.get<BoardRole[]>(`/api/boards/${forId}/roles`), api.get<BoardMember[]>(`/api/boards/${forId}/members`)]);
@@ -715,6 +736,13 @@ export default function BoardDetailPage() {
                       ))
                     )}
                   </div>
+                  {canRemoveMember(activeMember) && (
+                    <div className="member-panel-foot">
+                      <button className="btn-ghost btn-sm member-remove-btn" onClick={() => removeMember(activeMember)}>
+                        <UserMinus size={14} /> Remove from board
+                      </button>
+                    </div>
+                  )}
                 </div>
               )}
             </div>

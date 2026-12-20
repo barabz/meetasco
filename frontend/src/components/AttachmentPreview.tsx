@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Download, Paperclip } from 'lucide-react';
+import { X, Download, Paperclip, ImageOff } from 'lucide-react';
 import api from '../api/client';
 import type { Attachment } from '../types';
 
@@ -32,7 +32,9 @@ export function AttachmentThumb({ a, onOpen }: { a: Attachment; onOpen: (url: st
     return () => { alive = false; };
   }, [a.id, image]);
 
-  if (!image || failed) return <span className="att-thumb att-thumb--file"><Paperclip size={16} /></span>;
+  if (!image) return <span className="att-thumb att-thumb--file"><Paperclip size={16} /></span>;
+  // an image whose file can't be loaded (e.g. uploaded on the live site while this server keeps files elsewhere)
+  if (failed) return <span className="att-thumb att-thumb--file" title="Preview unavailable: this server can't find the image file"><ImageOff size={16} /></span>;
   return (
     <button type="button" className="att-thumb" onClick={() => url && onOpen(url)} aria-label={`View ${a.filename}`} title="View image">
       {url ? <img src={url} alt="" /> : <span className="att-thumb-loading" />}
