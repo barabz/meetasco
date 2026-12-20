@@ -3,6 +3,7 @@ import { createPortal } from 'react-dom';
 import { MoreHorizontal, ExternalLink, Pencil, Archive, X, Check } from 'lucide-react';
 import api from '../api/client';
 import type { BoardSummary } from '../types';
+import { askConfirm } from '../utils/dialog';
 
 const COLORS = ['#D97757', '#C46644', '#7B8C60', '#5A90A8', '#B85040', '#8b5cf6', '#ec4899', '#14b8a6', '#eab308', '#64748b'];
 const errText = (e: unknown, fb: string) => {
@@ -115,7 +116,7 @@ export default function BoardCardMenu({ board, isOwner, onOpen, onSaved, onArchi
 
   const archive = async () => {
     setOpen(false);
-    if (!confirm(`Archive "${board.title}"? It will be hidden from your boards, and you can restore it later.`)) return;
+    if (!(await askConfirm(`Archive "${board.title}"? It will be hidden from your boards, and you can restore it later.`))) return;
     try { await api.post(`/api/boards/${board.id}/archive`); onArchived(board.id); }
     catch (e) { setError(errText(e, 'Could not archive the board')); window.setTimeout(() => setError(''), 4000); }
   };

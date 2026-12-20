@@ -4,6 +4,7 @@ import api from '../../api/client';
 import { StorageInsights } from './InsightSections';
 import { type TabProps, errMsg, fmtBytes, timeAgo } from './shared';
 import Loader from '../../components/Loader';
+import { askConfirm } from '../../utils/dialog';
 
 interface Storage {
   total_bytes: number;
@@ -35,7 +36,7 @@ export default function StorageTab({ canEdit, notify }: TabProps) {
   useEffect(() => { load(); }, [load]);
 
   const remove = async (id: number, name: string) => {
-    if (!confirm(`Delete "${name}" for everyone? This cannot be undone.`)) return;
+    if (!(await askConfirm(`Delete "${name}" for everyone? This cannot be undone.`))) return;
     try { await api.delete(`/api/admin/attachments/${id}`); await load(); notify(`Deleted ${name}`); }
     catch (e) { notify(errMsg(e, 'Delete failed'), true); }
   };

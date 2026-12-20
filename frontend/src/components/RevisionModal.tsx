@@ -6,6 +6,7 @@ import { addRevision, deleteRevision, items, revisionState, toggleLine, updateRe
 import { exportDocx, exportPdf, safeFileName, type DocSpec } from '../utils/exportDoc';
 import DescriptionView from './DescriptionView';
 import DescEditor from './DescEditor';
+import { askConfirm } from '../utils/dialog';
 
 interface Props {
   desc: string;
@@ -56,7 +57,7 @@ export default function RevisionModal({ desc, item: initial, canEdit, author, ca
   };
   const togglePass = () => onSave(toggleLine(desc, it.line, !it.checked));
   const saveEdit = (rev: Revision) => { onSave(updateRevision(desc, rev, editDraft)); setEditing(null); };
-  const remove = (rev: Revision) => { if (confirm(`Delete revision #${rev.index}? This can't be undone.`)) onSave(deleteRevision(desc, rev)); };
+  const remove = (rev: Revision) => { void askConfirm(`Delete revision #${rev.index}? This can't be undone.`).then((ok) => { if (ok) onSave(deleteRevision(desc, rev)); }); };
 
   const spec = (): DocSpec => ({
     title: it.text || 'Checklist item',

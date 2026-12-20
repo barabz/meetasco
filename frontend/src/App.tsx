@@ -4,6 +4,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { ThemeProvider } from './context/ThemeContext';
 import Loader from './components/Loader';
 import Splash from './components/Splash';
+import DialogHost from './components/DialogHost';
 
 // Every page loads only when opened, so the first visit downloads just the page being shown.
 const LoginPage = lazy(() => import('./pages/LoginPage'));
@@ -42,6 +43,7 @@ function AppRoutes() {
   return (
     <>
     {landing && <Splash />}
+    <DialogHost />
     <Suspense fallback={<Loader size="lg" label="Loading" className="loading-state" />}>
     <Routes>
       <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <LoginPage />} />

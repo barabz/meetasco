@@ -4,6 +4,7 @@ import { X, Users, SlidersHorizontal, Crown, UserMinus, ShieldCheck, User as Use
 import api from '../api/client';
 import type { BoardPermission, User } from '../types';
 import type { BoardRole } from './RolesPanel';
+import { askConfirm } from '../utils/dialog';
 
 export interface MemberRow { user: User; role: string; custom_role_id?: number | null; overrides?: Record<string, boolean> }
 
@@ -98,9 +99,9 @@ export default function MembersModal({ boardId, ownerId, me, myRole, canRemove, 
 
   /* ── People tab ── */
   const roleValue = (m: MemberRow) => (m.user.id === ownerId ? 'owner' : m.custom_role_id && m.role !== 'admin' ? `role:${m.custom_role_id}` : m.role);
-  const changeRole = (m: MemberRow, value: string) => {
+  const changeRole = async (m: MemberRow, value: string) => {
     if (value === 'owner') {
-      if (!confirm(`Make ${personName(m)} the owner of this board? You'll stay on as an admin, and only they can hand it back.`)) return;
+      if (!(await askConfirm(`Make ${personName(m)} the owner of this board? You'll stay on as an admin, and only they can hand it back.`))) return;
       return run(() => api.put(`/api/boards/${boardId}/members/${m.user.id}`, { role: 'owner' }), 'Could not change the owner');
     }
     return run(async () => {
@@ -113,8 +114,8 @@ export default function MembersModal({ boardId, ownerId, me, myRole, canRemove, 
       }
     }, 'Could not change the role');
   };
-  const remove = (m: MemberRow) => {
-    if (!confirm(`Remove ${personName(m)} from this board? They lose access straight away. You can invite them again later.`)) return;
+  const remove = async (m: MemberRow) => {
+    if (!(await askConfirm(`Remove ${personName(m)} from this board? They lose access straight away. You can invite them again later.`))) return;
     run(() => api.delete(`/api/boards/${boardId}/members/${m.user.id}`), 'Could not remove this person');
   };
 
@@ -150,8 +151,8 @@ export default function MembersModal({ boardId, ownerId, me, myRole, canRemove, 
       setDraft({ name: '', description: '', color: ROLE_COLORS[0] });
     } catch (e) { setError(errText(e, 'Could not create the role')); } finally { setBusy(false); }
   };
-  const deleteRole = (r: BoardRole) => {
-    if (!confirm(`Delete the "${r.name}" role? ${r.member_count ? `${r.member_count} ${r.member_count === 1 ? 'person goes' : 'people go'} back to the Member role.` : ''}`)) return;
+  const deleteRole = async (r: BoardRole) => {
+    if (!(await askConfirm(`Delete the "${r.name}" role? ${r.member_count ? `${r.member_count} ${r.member_count === 1 ? 'person goes' : 'people go'} back to the Member role.` : ''}`))) return;
     run(() => api.delete(`/api/boards/${boardId}/roles/${r.id}`), 'Could not delete the role').then((ok) => { if (ok) setSubject({ kind: 'base', role: 'member' }); });
   };
   const setOverride = (m: MemberRow, key: string, v: boolean | null) =>

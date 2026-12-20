@@ -7,12 +7,14 @@ import PriorityManager from './PriorityManager';
 import ActivityFeed from './ActivityFeed';
 import DescriptionView from './DescriptionView';
 import LiveDescEditor from './LiveDescEditor';
+import { AttachmentThumb, ImageViewer } from './AttachmentPreview';
 import RevisionModal from './RevisionModal';
 import type { DescItem } from '../utils/descChecklist';
 import { useDuplicates } from './duplicates';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/client';
 import { format, parseISO } from 'date-fns';
+import { askConfirm } from '../utils/dialog';
 
 interface Props {
   card: Card;
@@ -146,6 +148,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
 
   // Attachments
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [viewing, setViewing] = useState<{ url: string; a: Attachment } | null>(null);   // image open full size
   const [uploading, setUploading]     = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -241,7 +244,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
   };
 
   const handleDelete = async () => {
-    if (!confirm('Delete this card permanently? (Archive keeps it so you can restore it later.)')) return;
+    if (!(await askConfirm('Delete this card permanently? (Archive keeps it so you can restore it later.)'))) return;
     await api.delete(`/api/cards/${card.id}`);
     onDeleted(card.id);
   };
@@ -704,7 +707,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
               <div className="attachment-list">
                 {attachments.map((a) => (
                   <div key={a.id} className="attachment-item">
-                    <Paperclip size={13} className="attachment-icon" />
+                    <AttachmentThumb a={a} onOpen={(url) => setViewing({ url, a })} />
                     <div className="attachment-info">
                       <span className="attachment-name">{a.filename}</span>
                       <span className="attachment-meta">{formatBytes(a.file_size)} · {format(parseISO(a.created_at), 'MMM d')}</span>
@@ -720,6 +723,11 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
                   </div>
                 ))}
               </div>
+            )}
+
+            {viewing && (
+              <ImageViewer url={viewing.url} name={viewing.a.filename} onClose={() => setViewing(null)}
+                onDownload={() => handleDownloadAttachment(viewing.a.id, viewing.a.filename)} />
             )}
 
             {/* ── Checklists ── */}
@@ -868,8 +876,8 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
           </div>
         </div>
 
-        {/* ── Footer ── */}
-        <div className="modal-footer">
+        {/* ── Footer: lines up with the card details column, so Save sits right under what it saves ── */}
+        <div className="modal-footer card-footer-split" style={{ '--cw': `${commentWidth}px` } as React.CSSProperties}>
           <div className="modal-footer-left">
             {canEditCard && (
               <button className="btn-ghost btn-sm" onClick={handleArchive}>

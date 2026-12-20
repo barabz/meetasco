@@ -6,6 +6,7 @@ import KanbanCard from './KanbanCard';
 import api from '../api/client';
 import { useFlip } from '../hooks/useFlip';
 import { useDuplicates } from './duplicates';
+import { askConfirm } from '../utils/dialog';
 
 export interface DragState {
   cardId: number;
@@ -123,7 +124,7 @@ export default function KanbanColumn({
   };
 
   const handleDeleteList = async () => {
-    if (!confirm(`Delete list "${list.title}" and all its cards permanently?\n\nTip: use Archive to keep it and restore later.`)) return;
+    if (!(await askConfirm(`Delete list "${list.title}" and all its cards permanently?\n\nTip: use Archive to keep it and restore later.`))) return;
     try {
       await api.delete(`/api/lists/${list.id}`);
       onListDeleted(list.id);

@@ -10,6 +10,7 @@ import {
   type AdminBoard, type AdminUser, type TabProps, QuotaBar, errMsg, initials, downloadExport, Toggle,
 } from './shared';
 import Loader from '../../components/Loader';
+import { askConfirm } from '../../utils/dialog';
 
 interface Props extends TabProps {
   boards: AdminBoard[];
@@ -65,8 +66,7 @@ function MembersPanel({ board, users, canEdit, notify, reload }: {
               </select>
             )}
             {canEdit && m.role !== 'owner' && (
-              <button title={`Remove ${m.user.full_name}`} onClick={() => confirm(`Remove ${m.user.full_name} from "${board.title}"?`)
-                && run(() => api.delete(`/api/admin/boards/${board.id}/members/${m.user.id}`), `Removed ${m.user.full_name}`)}><X size={12} /></button>
+              <button title={`Remove ${m.user.full_name}`} onClick={() => { void askConfirm(`Remove ${m.user.full_name} from "${board.title}"?`).then((ok) => { if (ok) run(() => api.delete(`/api/admin/boards/${board.id}/members/${m.user.id}`), `Removed ${m.user.full_name}`); }); }}><X size={12} /></button>
             )}
           </span>
         ))}
@@ -94,8 +94,7 @@ function MembersPanel({ board, users, canEdit, notify, reload }: {
               {transferable.map((u) => <option key={u.id} value={u.id}>{u.full_name} (@{u.username})</option>)}
             </select>
             <button className="btn-ghost btn-sm" disabled={!newOwner}
-              onClick={() => confirm(`Make this user the owner of "${board.title}"? ${board.owner.full_name} stays on as an admin.`)
-                && run(async () => { await api.post(`/api/admin/boards/${board.id}/transfer`, { user_id: Number(newOwner) }); setNewOwner(''); }, 'Ownership transferred')}>
+              onClick={() => { void askConfirm(`Make this user the owner of "${board.title}"? ${board.owner.full_name} stays on as an admin.`).then((ok) => { if (ok) run(async () => { await api.post(`/api/admin/boards/${board.id}/transfer`, { user_id: Number(newOwner) }); setNewOwner(''); }, 'Ownership transferred'); }); }}>
               <Crown size={13} /> Transfer
             </button>
           </div>
@@ -183,10 +182,10 @@ export default function BoardsTab({ boards, users, search, canEdit, notify, relo
                       {canEdit && (b.is_archived ? (
                         <button className="btn-ghost btn-sm" onClick={() => act(() => api.post(`/api/admin/boards/${b.id}/restore`), `Restored ${b.title}`)}><RotateCcw size={14} /> Restore</button>
                       ) : (
-                        <button className="btn-ghost btn-sm" onClick={() => confirm(`Archive "${b.title}"?`) && act(() => api.post(`/api/admin/boards/${b.id}/archive`), `Archived ${b.title}`)}><Archive size={14} /> Archive</button>
+                        <button className="btn-ghost btn-sm" onClick={() => { void askConfirm(`Archive "${b.title}"?`).then((ok) => { if (ok) act(() => api.post(`/api/admin/boards/${b.id}/archive`), `Archived ${b.title}`); }); }}><Archive size={14} /> Archive</button>
                       ))}
                       {canEdit && (
-                        <button className="btn-ghost btn-sm admin-danger" onClick={() => confirm(`Permanently delete "${b.title}" and all its lists, cards and files? This cannot be undone.`) && act(() => api.delete(`/api/admin/boards/${b.id}`), `Deleted ${b.title}`)}>
+                        <button className="btn-ghost btn-sm admin-danger" onClick={() => { void askConfirm(`Permanently delete "${b.title}" and all its lists, cards and files? This cannot be undone.`).then((ok) => { if (ok) act(() => api.delete(`/api/admin/boards/${b.id}`), `Deleted ${b.title}`); }); }}>
                           <Trash2 size={14} /> Delete
                         </button>
                       )}

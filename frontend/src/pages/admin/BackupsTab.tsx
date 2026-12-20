@@ -5,6 +5,7 @@ import { format, formatDistanceToNow } from 'date-fns';
 import api from '../../api/client';
 import Loader from '../../components/Loader';
 import { type TabProps, errMsg } from './shared';
+import { askConfirm } from '../../utils/dialog';
 
 interface Backup { name: string; size: number; created_at: string }
 interface Summary { created_at: string; row_count: number; tables: Record<string, number> }
@@ -95,7 +96,7 @@ export default function BackupsTab({ canEdit, notify }: TabProps) {
   };
 
   const remove = async (b: Backup) => {
-    if (!confirm(`Delete the backup from ${format(new Date(b.created_at), 'MMM d, yyyy h:mm a')}? This can't be undone.`)) return;
+    if (!(await askConfirm(`Delete the backup from ${format(new Date(b.created_at), 'MMM d, yyyy h:mm a')}? This can't be undone.`))) return;
     try { await api.delete(`/api/admin/backups/${b.name}`); notify('Backup deleted'); load(); }
     catch (e) { notify(errMsg(e, 'Delete failed'), true); }
   };
