@@ -5824,3 +5824,7 @@ button.member-avatar--overflow { border: none; cursor: pointer; font: inherit; }
   .modal-footer.card-footer-split { position: relative; padding-right: calc(var(--cw) + 40px); }
   .modal-footer.card-footer-split::after { content: ''; position: absolute; top: 0; bottom: 0; right: calc(var(--cw) + 14px); width: 1px; background: var(--border); }
 }
+/* remove someone straight from their bubble's menu */
+.member-panel-foot { border-top: 1px solid var(--border); padding: 8px; display: flex; justify-content: flex-end; }
+.member-remove-btn { display: inline-flex; align-items: center; gap: 6px; color: var(--red) !important; }
+.member-remove-btn:hover { background: color-mix(in srgb, var(--red) 9%, transparent) !important; }
