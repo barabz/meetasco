@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Bold, Italic, List, ListOrdered, ListChecks, Link2, ChevronDown, Type, Heading1, Heading2, Heading3, Pilcrow } from 'lucide-react';
 import { inline } from '../utils/markdown';
 import { API_URL } from '../api/client';
+import { showAlert, askText } from '../utils/dialog';
 
 /**
  * What-you-see-is-what-you-get description editor: checkboxes, bullets, numbers, headings, bold
@@ -474,12 +475,15 @@ export default function LiveDescEditor({ value, onChange, onBlur, autoFocus, ini
     emit();
   };
 
-  const addLink = () => {
+  const addLink = async () => {
     const sel = window.getSelection();
-    if (!sel || sel.isCollapsed) { alert('Select the words to turn into a link first.'); return; }
-    const url = prompt('Link address (https://…)', 'https://');
-    if (!url || !/^https?:\/\/\S+$/.test(url)) return;
-    document.execCommand('createLink', false, url);
+    if (!sel || sel.isCollapsed || !sel.rangeCount) { void showAlert('Select the words you want to turn into a link, then click the link button again.', 'Select some text first'); return; }
+    const saved = sel.getRangeAt(0).cloneRange();      // the dialog takes focus; put the selection back afterwards
+    const url = await askText({ title: 'Add a link', message: 'Paste the web address for the selected words.', initial: 'https://', placeholder: 'https://example.com', confirmLabel: 'Add link' });
+    if (!url || !/^https?:\/\/\S+$/.test(url.trim())) return;
+    root.current?.focus();
+    const s2 = window.getSelection(); s2?.removeAllRanges(); s2?.addRange(saved);
+    document.execCommand('createLink', false, url.trim());
     emit();
   };
 

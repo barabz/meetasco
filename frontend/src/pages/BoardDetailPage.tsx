@@ -28,6 +28,7 @@ import { trackBoardView } from './HomePage';
 import { useWebSocket } from '../hooks/useWebSocket';
 import type { WsMessage } from '../hooks/useWebSocket';
 import Loader from '../components/Loader';
+import { askConfirm } from '../utils/dialog';
 
 interface BoardInvite {
   id: number;
@@ -566,7 +567,7 @@ export default function BoardDetailPage() {
   };
 
   const archiveBoard = async () => {
-    if (!board || !confirm(`Archive "${board.title}"? It will be hidden from your boards, and you can restore it later.`)) return;
+    if (!board || !(await askConfirm(`Archive "${board.title}"? It will be hidden from your boards, and you can restore it later.`))) return;
     await api.post(`/api/boards/${board.id}/archive`);
     navigate('/');
   };

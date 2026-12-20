@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import { RotateCcw, Trash2 } from 'lucide-react';
 import type { ArchivedCard, List } from '../types';
 import api from '../api/client';
+import { askConfirm } from '../utils/dialog';
 
 interface Props {
   boardId: number;
@@ -29,7 +30,7 @@ export default function ArchivePanel({ boardId, canRestore, canDelete, onRestore
     onRestored();
   };
   const deleteCard = async (c: ArchivedCard) => {
-    if (!confirm(`Permanently delete "${c.title}"? This cannot be undone.`)) return;
+    if (!(await askConfirm(`Permanently delete "${c.title}"? This cannot be undone.`))) return;
     await api.delete(`/api/cards/${c.id}`);
     setCards((prev) => prev.filter((x) => x.id !== c.id));
   };
@@ -39,7 +40,7 @@ export default function ArchivePanel({ boardId, canRestore, canDelete, onRestore
     onRestored();
   };
   const deleteList = async (l: List) => {
-    if (!confirm(`Permanently delete list "${l.title}" and its cards? This cannot be undone.`)) return;
+    if (!(await askConfirm(`Permanently delete list "${l.title}" and its cards? This cannot be undone.`))) return;
     await api.delete(`/api/lists/${l.id}`);
     setLists((prev) => prev.filter((x) => x.id !== l.id));
   };

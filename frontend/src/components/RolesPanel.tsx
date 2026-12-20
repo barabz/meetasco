@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Plus, Pencil, Trash2, Check, X, Crown, ShieldCheck, User as UserIcon, Lock } from 'lucide-react';
 import api from '../api/client';
 import type { User } from '../types';
+import { askConfirm } from '../utils/dialog';
 
 export interface BoardRole {
   id: number;
@@ -79,7 +80,7 @@ export default function RolesPanel({ boardId, canManage, roles, members, onChang
     finally { setBusy(false); }
   };
   const remove = async (r: BoardRole) => {
-    if (!confirm(`Delete the "${r.name}" role? ${r.member_count ? `${r.member_count} member${r.member_count === 1 ? '' : 's'} will go back to the default Member permissions.` : ''}`)) return;
+    if (!(await askConfirm(`Delete the "${r.name}" role? ${r.member_count ? `${r.member_count} member${r.member_count === 1 ? '' : 's'} will go back to the default Member permissions.` : ''}`))) return;
     try { await api.delete(`/api/boards/${boardId}/roles/${r.id}`); onChanged(); }
     catch (e) { setError(errText(e, 'Could not delete the role')); }
   };

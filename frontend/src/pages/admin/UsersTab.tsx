@@ -10,6 +10,7 @@ import type { User } from '../../types';
 import {
   type AdminUser, type TabProps, Toggle, LimitLabel, errMsg, initials, timeAgo, downloadExport,
 } from './shared';
+import { askConfirm } from '../../utils/dialog';
 
 interface Props extends TabProps {
   users: AdminUser[];
@@ -70,7 +71,7 @@ function ManagePanel({ u, users, canEdit, notify, reload, defaultLimit, isMe }: 
   };
 
   const signOut = async () => {
-    if (!confirm(`Sign @${u.username} out of every device?`)) return;
+    if (!(await askConfirm(`Sign @${u.username} out of every device?`))) return;
     try { await api.post(`/api/admin/users/${u.id}/sign-out`); notify(`@${u.username} was signed out everywhere`); }
     catch (e) { notify(errMsg(e, 'Sign-out failed'), true); }
   };
@@ -88,7 +89,7 @@ function ManagePanel({ u, users, canEdit, notify, reload, defaultLimit, isMe }: 
     const text = u.owned_boards > 0 && !transferTo
       ? `Delete @${u.username} AND their ${u.owned_boards} board(s)? This cannot be undone.`
       : `Delete @${u.username}? This cannot be undone.`;
-    if (!confirm(text)) return;
+    if (!(await askConfirm(text))) return;
     try {
       await api.delete(`/api/admin/users/${u.id}${qs}`);
       await reload();
@@ -158,7 +159,7 @@ function ManagePanel({ u, users, canEdit, notify, reload, defaultLimit, isMe }: 
               : 'Pro for 30 days. Afterwards, boards with more than the free limit are read-only until people are removed.'}</small></span>
             {canEdit && (
               <button className="btn-ghost btn-sm" disabled={isPro(u)}
-                onClick={() => confirm(`Give @${u.username} a 30-day Pro trial?`) && patch({ start_trial: true }, `@${u.username} has a 30-day Pro trial`)}>
+                onClick={() => { void askConfirm(`Give @${u.username} a 30-day Pro trial?`).then((ok) => { if (ok) patch({ start_trial: true }, `@${u.username} has a 30-day Pro trial`); }); }}>
                 <Hourglass size={13} /> Start trial
               </button>
             )}
@@ -180,7 +181,7 @@ function ManagePanel({ u, users, canEdit, notify, reload, defaultLimit, isMe }: 
               {!isMe && (u.is_active === false ? (
                 <button className="btn-ghost btn-sm" onClick={() => patch({ is_active: true }, `@${u.username} reactivated`)}><UserCheck size={13} /> Reactivate</button>
               ) : (
-                <button className="btn-ghost btn-sm admin-danger" onClick={() => confirm(`Suspend @${u.username}? They'll be signed out and blocked.`) && patch({ is_active: false }, `@${u.username} suspended`)}><UserX size={13} /> Suspend</button>
+                <button className="btn-ghost btn-sm admin-danger" onClick={() => { void askConfirm(`Suspend @${u.username}? They'll be signed out and blocked.`).then((ok) => { if (ok) patch({ is_active: false }, `@${u.username} suspended`); }); }}><UserX size={13} /> Suspend</button>
               ))}
             </div>
           </>
@@ -253,7 +254,7 @@ export default function UsersTab({ users, search, canEdit, notify, reload, defau
 
   const bulk = async (action: string, label: string, limit?: number) => {
     if (selected.size === 0) return;
-    if ((action === 'suspend' || action === 'sign_out') && !confirm(`${label} for ${selected.size} user(s)?`)) return;
+    if ((action === 'suspend' || action === 'sign_out') && !(await askConfirm(`${label} for ${selected.size} user(s)?`))) return;
     try {
       const { data } = await api.post<{ updated: number; skipped: number[] }>('/api/admin/users/bulk', { ids: [...selected], action, limit });
       await reload();

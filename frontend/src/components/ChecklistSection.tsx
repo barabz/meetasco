@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { CheckSquare, Plus, Trash2, X } from 'lucide-react';
 import type { Card, Checklist } from '../types';
 import api from '../api/client';
+import { askConfirm } from '../utils/dialog';
 
 interface Props {
   card: Card;
@@ -39,7 +40,7 @@ function ChecklistBlock({ list, canEdit, run }: { list: Checklist; canEdit: bool
         <span className="cl-count">{done}/{list.items.length}</span>
         {canEdit && (
           <button className="cl-icon" title="Delete checklist" aria-label={`Delete checklist ${list.title}`}
-            onClick={() => { if (confirm(`Delete checklist "${list.title}"?`)) run(api.delete(`/api/checklists/${list.id}`)); }}>
+            onClick={() => { void askConfirm(`Delete checklist "${list.title}"?`).then((ok) => { if (ok) run(api.delete(`/api/checklists/${list.id}`)); }); }}>
             <Trash2 size={13} />
           </button>
         )}

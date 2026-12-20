@@ -162,7 +162,7 @@ export default function CalendarPage() {
                 ].join(' ');
                 return (
                   <button key={i} className={cls} onClick={() => pick(d)} aria-label={d.toDateString()}>
-                    {d.getDate()}{dueOn(d).length > 0 && <i />}
+                    <span className="dn">{d.getDate()}</span>{dueOn(d).length > 0 && <i />}
                   </button>
                 );
               })}

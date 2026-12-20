@@ -8,6 +8,7 @@ import Layout from '../components/Layout';
 import HomeDashboard from '../components/HomeDashboard';
 import Loader from '../components/Loader';
 import BoardCardMenu from '../components/BoardCardMenu';
+import { askConfirm, showAlert } from '../utils/dialog';
 
 const COLORS = ['#D97757', '#C46644', '#7B8C60', '#5A90A8', '#B85040', '#CBCADB'];
 const RECENT_KEY = 'taskboard_recent';
@@ -88,13 +89,13 @@ export default function HomePage() {
   };
 
   const deleteBoard = async (b: BoardSummary) => {
-    if (!confirm(`Delete "${b.title}" for good? Its lists, cards, comments and files are removed and can't be recovered.`)) return;
+    if (!(await askConfirm(`Delete "${b.title}" for good? Its lists, cards, comments and files are removed and can't be recovered.`))) return;
     try {
       await api.delete(`/api/boards/${b.id}`);
       setArchived((prev) => (prev ?? []).filter((x) => x.id !== b.id));
     } catch (e) {
       const d = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
-      alert(d || 'Could not delete the board');
+      void showAlert(d || 'Could not delete the board', 'Could not delete the board');
     }
   };
 

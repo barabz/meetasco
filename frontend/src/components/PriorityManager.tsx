@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { Plus, Trash2, Check } from 'lucide-react';
 import type { Priority } from '../types';
 import api from '../api/client';
+import { askConfirm } from '../utils/dialog';
 
 interface Props {
   boardId: number;
@@ -54,7 +55,7 @@ export default function PriorityManager({ boardId, priorities, canManage, onChan
   };
 
   const remove = async (p: Priority) => {
-    if (!confirm(`Delete the "${p.name}" priority? Cards using it will have no priority.`)) return;
+    if (!(await askConfirm(`Delete the "${p.name}" priority? Cards using it will have no priority.`))) return;
     try {
       await api.delete(`/api/priorities/${p.id}`);
       onChange(priorities.filter((x) => x.id !== p.id));
