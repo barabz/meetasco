@@ -37,12 +37,13 @@ interface Props {
   canManageList?: boolean;
   onManage?: (list: List) => void;
   onRuleError?: (message: string) => void;
+  onToggleDone?: (card: Card) => void;
 }
 
 export default function KanbanColumn({
   list, drag, dragDisabled, cardFilter, cardSort, idPrefix, onCardClick, onCardAdded, onListUpdated, onListDeleted,
   onCardPointerDown, onColDragStart, onColDragOver, onColDrop,
-  isDragOver, canAddCard = true, canDeleteList = true, canManageList = false, onManage, onRuleError,
+  isDragOver, canAddCard = true, canDeleteList = true, canManageList = false, onManage, onRuleError, onToggleDone,
 }: Props) {
   const [addingCard, setAddingCard] = useState(false);
   const [newCardTitle, setNewCardTitle] = useState('');
@@ -84,6 +85,7 @@ export default function KanbanColumn({
           dragDisabled={dragDisabled}
           onClick={() => onCardClick(card)}
           onPointerDownDrag={onCardPointerDown}
+          onToggleDone={onToggleDone}
         />
       );
       if (!dragging) slot++;

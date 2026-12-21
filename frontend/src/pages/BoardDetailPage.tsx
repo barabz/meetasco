@@ -1121,7 +1121,8 @@ export default function BoardDetailPage() {
           <KanbanBoard
             board={board}
             cardFilter={cardFilter}
-            filtersActive={filtersActive(filters) || sortBy !== 'manual'}
+            filtersActive={filtersActive(filters)}
+            sortActive={sortBy !== 'manual'}
             cardSort={cardSort}
             onCardClick={(card) => setSelectedCard(card)}
             onBoardChange={applyBoardChange}

@@ -48,12 +48,14 @@ from fastapi import Response as _Response
 
 
 SAFE_INLINE = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp"}
+# videos posted in comments play right in the page (a video file can't run code)
+SAFE_VIDEO = {".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".m4v": "video/mp4"}
 
 
 @app.get("/uploads/{name}")
-def serve_upload(name: str):
-    """Board covers, media previews and pasted images. Only plain images are shown in the browser;
-    anything else (HTML, SVG, scripts…) is sent as a download so it can never run inside the app."""
+def serve_upload(name: str, request: Request):
+    """Board covers, media previews and pasted images. Only plain images (and comment videos) are shown in
+    the browser; anything else (HTML, SVG, scripts…) is sent as a download so it can never run inside the app."""
     data = storage.read(name)
     if data is None:
         raise HTTPException(404, "File not found")
@@ -61,6 +63,21 @@ def serve_upload(name: str):
     headers = {"Cache-Control": "public, max-age=86400", "X-Content-Type-Options": "nosniff"}
     if ext in SAFE_INLINE:
         return _Response(content=data, media_type=SAFE_INLINE[ext], headers=headers)
+    if ext in SAFE_VIDEO:
+        # players ask for byte ranges so they can seek; answer those with 206
+        headers["Accept-Ranges"] = "bytes"
+        m = re.match(r"bytes=(\d*)-(\d*)$", request.headers.get("range") or "")
+        if m and (m.group(1) or m.group(2)):
+            size = len(data)
+            if m.group(1):
+                start = int(m.group(1)); end = min(int(m.group(2)) if m.group(2) else size - 1, size - 1)
+            else:
+                start = max(size - int(m.group(2)), 0); end = size - 1
+            if start >= size or start > end:
+                return _Response(status_code=416, headers={"Content-Range": f"bytes */{size}"})
+            headers["Content-Range"] = f"bytes {start}-{end}/{size}"
+            return _Response(content=data[start:end + 1], status_code=206, media_type=SAFE_VIDEO[ext], headers=headers)
+        return _Response(content=data, media_type=SAFE_VIDEO[ext], headers=headers)
     headers["Content-Disposition"] = f'attachment; filename="{os.path.basename(name)}"'
     headers["Content-Security-Policy"] = "default-src 'none'; sandbox"
     return _Response(content=data, media_type="application/octet-stream", headers=headers)
@@ -1943,7 +1960,8 @@ def delete_attachment(attachment_id: int, db: Session = Depends(get_db), current
     card = attachment.card
     board_id = card.list.board_id
     # an image that's also shown in the description keeps its file until it's taken out of the description
-    if f"/uploads/{attachment.stored_name}" not in (card.description or ""):
+    ref = f"/uploads/{attachment.stored_name}"
+    if ref not in (card.description or "") and not any(ref in (c.content or "") for c in card.comments):
         storage.delete(attachment.stored_name)
     _log(db, board_id, current_user, "attachment.removed", "card", card.id, card.title, attachment.filename, card_id=card.id)
     db.delete(attachment)
@@ -2097,6 +2115,10 @@ def _purge_board_files(board: models.Board):
             # images pasted into the card's description
             for name in re.findall(r"/uploads/(desc_[A-Za-z0-9_.-]+)", card.description or ""):
                 _remove_file(name)
+            # screenshots and videos posted in comments
+            for c in card.comments:
+                for name in re.findall(r"/uploads/(cm_[A-Za-z0-9_.-]+)", c.content or ""):
+                    _remove_file(name)
 
 
 def _file_size_total(db: Session) -> int:
@@ -3603,6 +3625,46 @@ def upload_card_image(card_id: int, file: UploadFile = File(...), db: Session = 
     db.commit()
     db.refresh(att)
     return {"url": f"/uploads/{name}", "attachment": schemas.AttachmentOut.model_validate(att).model_dump(mode="json")}
+
+
+COMMENT_MEDIA = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".gif": "image/gif", ".webp": "image/webp",
+                 ".mp4": "video/mp4", ".webm": "video/webm", ".mov": "video/quicktime", ".m4v": "video/mp4"}
+
+
+@app.post("/api/cards/{card_id}/comment-media")
+def upload_comment_media(card_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    """A screenshot or video for a comment (pasted, dropped or picked). Anyone who can comment can add one;
+    it also shows under the card's attachments."""
+    card = _card_or_404(card_id, db)
+    _assert_board_member(card.list.board_id, current_user.id, db)
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    ctype = (file.content_type or "").lower()
+    if ext not in COMMENT_MEDIA:
+        ext = next((e for e, t in COMMENT_MEDIA.items() if t == ctype), "")
+    if not ext:
+        raise HTTPException(400, "Only images (PNG, JPG, GIF, WebP) and videos (MP4, WebM, MOV) can go in a comment.")
+    data = file.file.read()
+    limit = int(sysutil.get_settings(db)["max_upload_mb"])
+    if os.getenv("VERCEL"):
+        limit = min(limit, 4)            # Vercel functions accept at most 4.5 MB per request
+    if len(data) > limit * 1024 * 1024:
+        raise HTTPException(413, f"That file is too large (limit {limit} MB).")
+    name = f"cm_{card_id}_{uuid.uuid4().hex}{ext}"
+    storage.save(name, data, COMMENT_MEDIA[ext])
+    original = os.path.basename(file.filename or "")
+    if not original or original.lower() in ("image.png", "blob", "pasted-image.png", "pasted-image.jpg"):
+        kind = "video" if COMMENT_MEDIA[ext].startswith("video/") else "image"
+        original = f"Pasted {kind} {datetime.now(timezone.utc):%Y-%m-%d %H%M%S}{ext}"
+    att = models.Attachment(filename=original, stored_name=name, file_size=len(data),
+                            content_type=COMMENT_MEDIA[ext], card_id=card_id, uploader_id=current_user.id)
+    db.add(att)
+    _log(db, card.list.board_id, current_user, "attachment.added", "card", card.id, card.title, att.filename, card_id=card.id)
+    db.commit()
+    db.refresh(att)
+    db.refresh(card)
+    _broadcast_card(card.list.board_id, card)
+    return {"url": f"/uploads/{name}", "kind": "video" if COMMENT_MEDIA[ext].startswith("video/") else "image",
+            "attachment": schemas.AttachmentOut.model_validate(att).model_dump(mode="json")}
 
 
 @app.post("/api/feedback/images")
