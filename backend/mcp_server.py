@@ -33,7 +33,8 @@ SERVER_INFO = {"name": "meetasco", "title": "meetasco", "version": "1.0.0"}
 INSTRUCTIONS = (
     "meetasco is a Kanban project board (boards → lists → cards). Use list_boards first to find board ids, "
     "then get_board for its lists, cards, members and labels. Due dates are the team's local clock time "
-    "(write them as 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM'). Descriptions are Markdown; '- [ ] item' lines "
+    "(write them as 'YYYY-MM-DD' or 'YYYY-MM-DD HH:MM'). A card counts as done when it's ticked done or sits in a list "
+    "named Done, Completed, Complete, Closed, Shipped, Finished or Released. Descriptions are Markdown; '- [ ] item' lines "
     "are checkboxes. For 'who did what' questions use member_report or get_board_activity; for status "
     "overviews use board_summary. Archive instead of delete: archived cards can be restored."
 )
@@ -122,8 +123,21 @@ def _app_url(path: str = "") -> str:
     return base + path
 
 
+# Many teams finish work by moving the card into a "Completed" / "Done" list instead of ticking it.
+# Cards there count as done everywhere in these tools (same names the workload panel uses).
+DONE_LISTS = {"done", "completed", "complete", "closed", "shipped", "finished", "released"}
+
+
+def _done_list(title: Optional[str]) -> bool:
+    return (title or "").strip().lower() in DONE_LISTS
+
+
+def _done(c: models.Card) -> bool:
+    return bool(c.is_completed) or (c.list is not None and _done_list(c.list.title))
+
+
 def _is_overdue(c: models.Card) -> bool:
-    return bool(c.deadline) and not c.is_completed and c.deadline.replace(tzinfo=None) < M._wall_now().replace(tzinfo=None)
+    return bool(c.deadline) and not _done(c) and c.deadline.replace(tzinfo=None) < M._wall_now().replace(tzinfo=None)
 
 
 def _person(u) -> Optional[dict]:
@@ -132,7 +146,7 @@ def _person(u) -> Optional[dict]:
 
 def _card_brief(c: models.Card) -> dict:
     out = {"id": c.id, "title": c.title, "list": c.list.title if c.list else None, "list_id": c.list_id}
-    if c.is_completed: out["done"] = True
+    if _done(c): out["done"] = True
     if c.deadline: out["due"] = _wall(c.deadline)
     if _is_overdue(c): out["overdue"] = True
     if c.start_date: out["start"] = _wall(c.start_date)
@@ -280,7 +294,7 @@ def t_get_board(db, user, board_id, include_done=True):
     b = M._load_board_full(int(board_id), db)
     lists = []
     for l in sorted((x for x in b.lists if not x.is_archived), key=lambda x: x.position):
-        cards = sorted((c for c in l.cards if not c.is_archived and (include_done or not c.is_completed)), key=lambda c: (c.position, c.id))
+        cards = sorted((c for c in l.cards if not c.is_archived and (include_done or not _done(c))), key=lambda c: (c.position, c.id))
         lists.append({"id": l.id, "title": l.title, "card_count": len(cards), "cards": [_card_brief(c) for c in cards]})
     members = db.query(models.BoardMember).filter(models.BoardMember.board_id == b.id).all()
     return {
@@ -306,7 +320,7 @@ def t_cards_by_list(db, user, list_id, include_done=True):
     if not lst:
         raise ToolError("List not found.")
     M._assert_board_member(lst.board_id, user.id, db)
-    cards = sorted((c for c in lst.cards if not c.is_archived and (include_done or not c.is_completed)), key=lambda c: (c.position, c.id))
+    cards = sorted((c for c in lst.cards if not c.is_archived and (include_done or not _done(c))), key=lambda c: (c.position, c.id))
     return {"list": lst.title, "board_id": lst.board_id, "cards": [_card_brief(c) for c in cards]}
 
 
@@ -358,7 +372,7 @@ def t_search(db, user, query=None, board_id=None, member=None, label=None, list=
             if not any(m == u.username.lower() or m in (u.full_name or "").lower() for u in c.members): continue
         if label and not any((l.name or "").lower() == str(label).lower() for l in c.labels): continue
         if list and c.list.title.lower() != str(list).lower(): continue
-        if done is not None and bool(c.is_completed) != bool(done): continue
+        if done is not None and _done(c) != bool(done): continue
         if overdue and not _is_overdue(c): continue
         if unassigned and c.members: continue
         if before and not (c.deadline and c.deadline.replace(tzinfo=None) <= before): continue
@@ -452,7 +466,16 @@ def t_member_report(db, user, board_id=None, since=None, until=None, member=None
     for a in acts:
         if not a.user: continue
         p = P(a.user)
-        if a.action == "card.completed": p["completed"].append({"card": a.entity_title, "card_id": a.card_id, "at": _ts(a.created_at)})
+        moved_to_done = False
+        if a.action == "card.moved" and "→" in (a.details or ""):
+            src, dst = [x.strip() for x in a.details.rsplit("→", 1)]
+            moved_to_done = _done_list(dst) and not _done_list(src)
+        if a.action == "card.completed" or moved_to_done:
+            if not any(x["card_id"] == a.card_id for x in p["completed"]):       # ticked and moved = one completion
+                p["completed"].append({"card": a.entity_title, "card_id": a.card_id, "at": _ts(a.created_at),
+                                       "how": "moved to " + a.details.rsplit("→", 1)[1].strip() if moved_to_done else "marked done"})
+            if moved_to_done: p["moved"] += 1
+        if a.action == "card.completed" or moved_to_done: pass
         elif a.action == "card.created": p["created"] += 1
         elif a.action == "card.moved": p["moved"] += 1
         elif a.action.startswith("comment."): p["comments"] += 1
@@ -460,7 +483,7 @@ def t_member_report(db, user, board_id=None, since=None, until=None, member=None
     for c in cards:
         for u in c.members:
             p = P(u)
-            if c.is_completed: p["assigned_done"] += 1
+            if _done(c): p["assigned_done"] += 1
             else:
                 p["assigned_open"] += 1
                 p["open_cards"].append({"id": c.id, "title": c.title, "list": c.list.title, **({"due": _wall(c.deadline)} if c.deadline else {})})
@@ -474,7 +497,7 @@ def t_member_report(db, user, board_id=None, since=None, until=None, member=None
         r["open_cards"] = r["open_cards"][:25]
     rows.sort(key=lambda r: (-r["completed_count"], r["username"]))
     return {"from": start.strftime("%Y-%m-%d %H:%M"), "to": end.strftime("%Y-%m-%d %H:%M"), "boards": len(ids), "members": rows,
-            "unassigned_open_cards": sum(1 for c in cards if not c.members and not c.is_completed)}
+            "unassigned_open_cards": sum(1 for c in cards if not c.members and not _done(c))}
 
 
 @tool("board_summary",
@@ -485,7 +508,7 @@ def t_board_summary(db, user, board_id):
     b = M._load_board_full(int(board_id), db)
     now = M._wall_now().replace(tzinfo=None)
     cards = [c for l in b.lists if not l.is_archived for c in l.cards if not c.is_archived]
-    open_ = [c for c in cards if not c.is_completed]
+    open_ = [c for c in cards if not _done(c)]
     week = [c for c in open_ if c.deadline and now <= c.deadline.replace(tzinfo=None) < now + timedelta(days=7)]
     by = lambda key: {k: v for k, v in sorted(  # noqa: E731
         ((k, sum(1 for c in open_ if key(c) == k)) for k in {key(c) for c in open_}), key=lambda kv: -kv[1])}
@@ -496,8 +519,8 @@ def t_board_summary(db, user, board_id):
     return {
         "board": b.title, "total_cards": len(cards), "done": len(cards) - len(open_),
         "done_percent": round(100 * (len(cards) - len(open_)) / len(cards)) if cards else 0,
-        "lists": [{"list": l.title, "open": sum(1 for c in l.cards if not c.is_archived and not c.is_completed),
-                   "done": sum(1 for c in l.cards if not c.is_archived and c.is_completed)}
+        "lists": [{"list": l.title, "open": sum(1 for c in l.cards if not c.is_archived and not _done(c)),
+                   "done": sum(1 for c in l.cards if not c.is_archived and _done(c))}
                   for l in sorted((x for x in b.lists if not x.is_archived), key=lambda x: x.position)],
         "overdue": [_card_brief(c) for c in open_ if _is_overdue(c)],
         "due_next_7_days": [_card_brief(c) for c in sorted(week, key=lambda c: c.deadline)],
