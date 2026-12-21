@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { Search, X, SlidersHorizontal, User as UserIcon } from 'lucide-react';
 import type { Card, Label, Priority, User } from '../types';
+import { wallDate } from '../utils/dates';
 
 export interface BoardFilters {
   query: string;
@@ -33,7 +34,7 @@ export function buildCardFilter(f: BoardFilters, meId?: number): ((c: Card) => b
       if (!f.priorityIds.includes(key)) return false;
     }
     if (f.due) {
-      const d = c.deadline ? new Date(c.deadline).getTime() : null;
+      const d = c.deadline ? wallDate(c.deadline).getTime() : null;
       if (f.due === 'none') return d === null;
       if (d === null) return false;
       if (f.due === 'overdue') return d < now && !c.is_completed;

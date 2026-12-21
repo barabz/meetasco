@@ -131,6 +131,7 @@ Put these in `backend/.env` locally, and in **Vercel → Settings → Environmen
 | `SUPABASE_URL` | on Vercel | `https://<project>.supabase.co`, for file uploads. |
 | `SUPABASE_SERVICE_KEY` | on Vercel | Supabase **secret** key (server only, never in frontend code). |
 | `SUPABASE_BUCKET` | no | Storage bucket name (default `uploads`). |
+| `APP_UTC_OFFSET_HOURS` | no | Team time zone for due-date alerts and overdue counts (default `8`, the Philippines). Due dates are stored as the clock time people pick. |
 | `GOOGLE_CLIENT_ID` | for Google sign-in | OAuth Web client ID from Google Cloud. The button only appears when it is set. |
 | `PAYMONGO_SECRET_KEY` | for payments | PayMongo secret key (test mode). |
 | `APP_URL` | for payments | Where PayMongo sends people back, e.g. `https://meetasco.vercel.app`. |
