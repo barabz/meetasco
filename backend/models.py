@@ -397,3 +397,56 @@ class Feedback(Base):
     created_at  = Column(DateTime(timezone=True), default=datetime.utcnow)
     updated_at  = Column(DateTime(timezone=True), default=datetime.utcnow, onupdate=datetime.utcnow)
     user        = relationship("User")
+
+
+# ── Personal access tokens (v14): let Claude (MCP) and other tools act as a user ──────────
+class ApiToken(Base):
+    __tablename__ = "api_tokens"
+    id           = Column(BigInteger, primary_key=True, index=True)
+    user_id      = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    name         = Column(String(60), nullable=False)
+    token_hash   = Column(String(64), unique=True, index=True, nullable=False)   # sha256; the token itself is shown once
+    prefix       = Column(String(16), nullable=False)                            # "mtk_ab12…" so people can tell them apart
+    created_at   = Column(DateTime(timezone=True), default=datetime.utcnow)
+    last_used_at = Column(DateTime(timezone=True), nullable=True)
+    user         = relationship("User", lazy="joined")
+
+
+# ── OAuth for the Claude connector (v15): claude.ai / Claude Desktop sign in with meetasco ─────
+class OAuthClient(Base):
+    """An app registered itself (dynamic client registration), e.g. claude.ai's connector."""
+    __tablename__ = "oauth_clients"
+    id            = Column(BigInteger, primary_key=True, index=True)
+    client_id     = Column(String(64), unique=True, index=True, nullable=False)
+    secret_hash   = Column(String(64), nullable=True)              # only for clients that asked for a secret
+    name          = Column(String(120), nullable=False, default="MCP client")
+    redirect_uris = Column(Text, nullable=False)                     # JSON list
+    created_at    = Column(DateTime(timezone=True), default=datetime.utcnow)
+
+
+class OAuthCode(Base):
+    """A one-time authorization code (lives a few minutes)."""
+    __tablename__ = "oauth_codes"
+    id             = Column(BigInteger, primary_key=True, index=True)
+    code_hash      = Column(String(64), unique=True, index=True, nullable=False)
+    client_id      = Column(String(64), nullable=False)
+    user_id        = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False)
+    redirect_uri   = Column(Text, nullable=False)
+    code_challenge = Column(String(128), nullable=False)
+    expires_at     = Column(DateTime(timezone=True), nullable=False)
+
+
+class OAuthGrant(Base):
+    """One connected app for one person: its current access and refresh tokens (hashed)."""
+    __tablename__ = "oauth_grants"
+    id                 = Column(BigInteger, primary_key=True, index=True)
+    client_id          = Column(String(64), nullable=False, index=True)
+    client_name        = Column(String(120), nullable=False, default="MCP client")
+    user_id            = Column(BigInteger, ForeignKey("users.id", ondelete="CASCADE"), nullable=False, index=True)
+    access_hash        = Column(String(64), unique=True, index=True, nullable=False)
+    refresh_hash       = Column(String(64), unique=True, index=True, nullable=False)
+    access_expires_at  = Column(DateTime(timezone=True), nullable=False)
+    refresh_expires_at = Column(DateTime(timezone=True), nullable=False)
+    created_at         = Column(DateTime(timezone=True), default=datetime.utcnow)
+    last_used_at       = Column(DateTime(timezone=True), nullable=True)
+    user               = relationship("User", lazy="joined")

@@ -5,6 +5,7 @@ import GoogleButton from '../components/GoogleButton';
 import { passwordRules } from '../utils/password';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
+import { afterLoginPath } from '../utils/afterLogin';
 import api from '../api/client';
 import Logo from '../components/Logo';
 
@@ -120,7 +121,7 @@ export default function LoginPage() {
           };
       const { data } = await api.post(endpoint, body);
       login(data.access_token, data.user);
-      navigate('/');
+      navigate(afterLoginPath());
     } catch (err: any) {
       const status = err.response?.status;
       const detail = err.response?.data?.detail;
@@ -297,7 +298,7 @@ export default function LoginPage() {
             <>
               <div className="login-or"><span>or</span></div>
               <GoogleButton clientId={googleClientId} mode={mode}
-                onSuccess={(data) => { login(data.access_token, data.user); navigate('/'); }}
+                onSuccess={(data) => { login(data.access_token, data.user); navigate(afterLoginPath()); }}
                 onError={(m) => setError(m)} />
             </>
           )}

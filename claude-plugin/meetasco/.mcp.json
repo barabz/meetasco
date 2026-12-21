@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "meetasco": {
+      "type": "http",
+      "url": "${MEETASCO_URL:-https://meetasco.vercel.app}/api/mcp"
+    }
+  }
+}

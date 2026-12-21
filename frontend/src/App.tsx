@@ -5,6 +5,7 @@ import { ThemeProvider } from './context/ThemeContext';
 import Loader from './components/Loader';
 import Splash from './components/Splash';
 import DialogHost from './components/DialogHost';
+import { afterLoginPath } from './utils/afterLogin';
 
 // Every page loads only when opened, so the first visit downloads just the page being shown.
 const LoginPage = lazy(() => import('./pages/LoginPage'));
@@ -20,6 +21,7 @@ const FeedbackPage = lazy(() => import('./pages/FeedbackPage'));
 const SettingsPage = lazy(() => import('./pages/SettingsPage'));
 const ActivityPage = lazy(() => import('./pages/ActivityPage'));
 const TasksHistoryPage = lazy(() => import('./pages/TasksHistoryPage'));
+const ConnectAuthorizePage = lazy(() => import('./pages/ConnectAuthorizePage'));
 
 /** After an explicit logout go to the landing page; otherwise (expired link, deep link) ask to sign in. */
 const signedOutTarget = () => (sessionStorage.getItem('meetasco_signed_out') ? '/' : '/login');
@@ -46,7 +48,8 @@ function AppRoutes() {
     <DialogHost />
     <Suspense fallback={<Loader size="lg" label="Loading" className="loading-state" />}>
     <Routes>
-      <Route path="/login" element={isAuthenticated ? <Navigate to="/" replace /> : <LoginPage />} />
+      <Route path="/login" element={isAuthenticated ? <Navigate to={afterLoginPath()} replace /> : <LoginPage />} />
+      <Route path="/connect/authorize" element={<ConnectAuthorizePage />} />
       <Route path="/" element={isAuthenticated ? <HomePage /> : <LandingPage />} />
       <Route path="/welcome" element={<LandingPage />} />
       <Route path="/calendar" element={<ProtectedRoute><CalendarPage /></ProtectedRoute>} />

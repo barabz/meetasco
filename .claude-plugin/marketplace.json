@@ -1,0 +1,14 @@
+{
+  "name": "meetasco",
+  "owner": { "name": "meetasco" },
+  "metadata": { "description": "Claude Code plugins for meetasco, the Kanban project board." },
+  "plugins": [
+    {
+      "name": "meetasco",
+      "source": "./claude-plugin/meetasco",
+      "description": "Work on meetasco boards from Claude: boards, lists, cards, checklists, comments, labels, members, activity and team reports.",
+      "version": "1.0.0",
+      "category": "productivity"
+    }
+  ]
+}
