@@ -29,6 +29,7 @@ import { useWebSocket } from '../hooks/useWebSocket';
 import type { WsMessage } from '../hooks/useWebSocket';
 import Loader from '../components/Loader';
 import { askConfirm, showAlert, showToast } from '../utils/dialog';
+import { wallDate } from '../utils/dates';
 
 interface BoardInvite {
   id: number;
@@ -638,12 +639,12 @@ export default function BoardDetailPage() {
 
   const cardFilter = buildCardFilter(filters, currentUser?.id);
   const taskTotal = board.lists.reduce((n, l) => n + l.cards.length, 0);
-  const deadlines = board.lists.flatMap((l) => l.cards).filter((c) => c.deadline).map((c) => new Date(c.deadline!).getTime());
+  const deadlines = board.lists.flatMap((l) => l.cards).filter((c) => c.deadline).map((c) => wallDate(c.deadline!).getTime());
   const fmtDay = (t: number) => new Date(t).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
   const timeline = deadlines.length ? `${fmtDay(Math.min(...deadlines))} – ${fmtDay(Math.max(...deadlines))}` : '';
   const prioPos = (c: Card) => c.priority?.position ?? 999;
   const cardSort: ((a: Card, b: Card) => number) | undefined =
-    sortBy === 'due' ? (a, b) => (a.deadline ? +new Date(a.deadline) : Infinity) - (b.deadline ? +new Date(b.deadline) : Infinity)
+    sortBy === 'due' ? (a, b) => (a.deadline ? +wallDate(a.deadline) : Infinity) - (b.deadline ? +wallDate(b.deadline) : Infinity)
     : sortBy === 'priority' ? (a, b) => prioPos(a) - prioPos(b)
     : sortBy === 'title' ? (a, b) => a.title.localeCompare(b.title)
     : sortBy === 'newest' ? (a, b) => +new Date(b.created_at) - +new Date(a.created_at)
@@ -742,7 +743,7 @@ export default function BoardDetailPage() {
                           <span className="panel-card-title">{card.title}</span>
                           {card.deadline && (
                             <span className="panel-card-deadline">
-                              {new Date(card.deadline).toLocaleDateString()}
+                              {wallDate(card.deadline).toLocaleDateString()}
                             </span>
                           )}
                         </button>

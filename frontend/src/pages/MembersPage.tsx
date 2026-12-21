@@ -4,8 +4,9 @@ import { ChevronDown, ChevronRight, Calendar, Tag } from 'lucide-react';
 import type { User, Board, Card } from '../types';
 import Layout from '../components/Layout';
 import api from '../api/client';
-import { format, parseISO, isPast } from 'date-fns';
+import { format, isPast } from 'date-fns';
 import Loader from '../components/Loader';
+import { wallDate } from '../utils/dates';
 
 interface MemberWithCards {
   user: User;
@@ -39,7 +40,7 @@ function deriveMembersFromBoard(board: Board): MemberWithCards[] {
 
 function TaskRow({ card }: { card: Card }) {
   const done = card.is_completed;
-  const overdue = card.deadline && !done && isPast(parseISO(card.deadline));
+  const overdue = card.deadline && !done && isPast(wallDate(card.deadline));
   return (
     <div className={`task-row${done ? ' task-row--done' : ''}${overdue ? ' task-row--overdue' : ''}`}>
       <div className="task-row-left">
@@ -62,7 +63,7 @@ function TaskRow({ card }: { card: Card }) {
         {card.deadline && (
           <span className={`task-row-deadline${overdue ? ' overdue' : ''}`}>
             <Calendar size={12} />
-            {format(parseISO(card.deadline), 'MMM d, yyyy')}
+            {format(wallDate(card.deadline), 'MMM d, yyyy')}
           </span>
         )}
       </div>

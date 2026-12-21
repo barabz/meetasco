@@ -4,6 +4,7 @@ import { ChevronLeft, ChevronRight, Search, Check, CalendarDays, Clock, X } from
 import api from '../api/client';
 import Layout from '../components/Layout';
 import Loader from '../components/Loader';
+import { wallDate } from '../utils/dates';
 
 interface Person { id: number; full_name: string; avatar_color: string }
 interface DeadlineItem {
@@ -35,7 +36,7 @@ const fmtTime = (d: Date) => d.toLocaleTimeString('en-US', { hour: '2-digit', mi
 const hourLabel = (h: number) => (h === 0 ? '12 AM' : h < 12 ? `${h} AM` : h === 12 ? '12 PM' : `${h - 12} PM`);
 
 /** Deadlines are entered as wall-clock times; ignore any timezone tag the API adds. */
-const wall = (iso: string) => new Date(iso.replace(/(Z|[+-]\d{2}:?\d{2})$/, ''));
+const wall = wallDate;
 
 /** A card becomes an event ending at its deadline; it starts at its start date (same day) or 1h earlier. */
 function toEvent(d: DeadlineItem): Ev {

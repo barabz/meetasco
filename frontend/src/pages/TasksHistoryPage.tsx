@@ -5,6 +5,7 @@ import { format, formatDistanceToNow } from 'date-fns';
 import api from '../api/client';
 import Layout from '../components/Layout';
 import Loader from '../components/Loader';
+import { wallDate } from '../utils/dates';
 
 interface Task {
   id: number; title: string; board_id: number; board_title: string; board_color: string; list: string;
@@ -13,7 +14,7 @@ interface Task {
 }
 type Tab = 'open' | 'done' | 'overdue' | 'all';
 
-const wall = (iso: string) => new Date(iso.replace(/(Z|[+-]\d{2}:?\d{2})$/, ''));
+const wall = wallDate;
 
 /** Every card you're assigned to, open and finished, across your boards. */
 export default function TasksHistoryPage() {

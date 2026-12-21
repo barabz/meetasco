@@ -1972,9 +1972,18 @@ def card_activity(card_id: int, db: Session = Depends(get_db), current_user: mod
 
 
 # ── Notifications ─────────────────────────────────────────────────────────────
+# Due dates are stored as the clock time people picked ("5:00 pm"), not as a UTC moment. To compare against
+# them, use the current time on the team's clocks, in the same form. Philippines (UTC+8) unless set.
+APP_UTC_OFFSET_HOURS = float(os.getenv("APP_UTC_OFFSET_HOURS") or 8)
+
+
+def _wall_now() -> datetime:
+    return datetime.now(timezone.utc) + timedelta(hours=APP_UTC_OFFSET_HOURS)
+
+
 def _generate_due_notifications(user: models.User, db: Session):
     """One 'due soon' / 'overdue' notification per card + deadline for cards assigned to the user."""
-    now = datetime.now(timezone.utc)
+    now = _wall_now()
     soon = now + timedelta(hours=24)
     # plain columns only (no card objects, so none of their labels/comments/etc. get loaded)
     rows = (
@@ -2110,7 +2119,7 @@ def admin_stats(db: Session = Depends(get_db), _: models.User = Depends(auth.get
         "archived_boards": len(boards) - len(live),
         "cards":           db.query(C).count(),
         "completed_cards": db.query(C).filter(C.is_completed.is_(True)).count(),
-        "overdue_cards":   db.query(C).filter(C.is_completed.is_(False), C.deadline < datetime.now(timezone.utc)).count(),
+        "overdue_cards":   db.query(C).filter(C.is_completed.is_(False), C.deadline < _wall_now()).count(),
         "active_invites":  db.query(models.BoardInvite).filter(models.BoardInvite.is_active.is_(True)).count(),
         "boards_at_limit": sum(1 for b in live if _board_is_full(b, db)),
         "pending_requests": db.query(models.LimitRequest).filter(models.LimitRequest.status == "pending").count(),
@@ -3143,8 +3152,8 @@ def _compute_insights(days: int, db: Session):
     card_stats = {
         "total": len(live_cards), "open": len(open_cards), "completed": sum(1 for c in live_cards if c.is_completed),
         "archived": sum(1 for c in cards if c.is_archived),
-        "overdue": sum(1 for c in open_cards if (t := utc(c.deadline)) and t < now),
-        "due_week": sum(1 for c in open_cards if (t := utc(c.deadline)) and now <= t < now + timedelta(days=7)),
+        "overdue": sum(1 for c in open_cards if (t := utc(c.deadline)) and t < _wall_now()),
+        "due_week": sum(1 for c in open_cards if (t := utc(c.deadline)) and _wall_now() <= t < _wall_now() + timedelta(days=7)),
         "no_deadline": sum(1 for c in open_cards if not c.deadline),
         "unassigned": sum(1 for c in open_cards if not c.members),
         "completion_rate": round(100 * sum(1 for c in live_cards if c.is_completed) / len(live_cards)) if live_cards else 0,
@@ -3709,7 +3718,7 @@ def board_workload(board_id: int, db: Session = Depends(get_db), current_user: m
     1 per open card, +1 if it is one of the board's top two priority levels, +1 if it is overdue."""
     board = _get_board_or_404(board_id, db)
     _assert_board_member(board_id, current_user.id, db)
-    now = datetime.now()
+    now = _wall_now().replace(tzinfo=None)      # due dates are clock times (see _wall_now)
     soon = now + timedelta(days=7)
     month_ago = now - timedelta(days=30)
     prios = sorted(board.priorities, key=lambda p: p.position or 0, reverse=True)   # higher position = more urgent

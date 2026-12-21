@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { LayoutGrid, CalendarClock, AlertTriangle, CheckCircle2, ArrowRight } from 'lucide-react';
 import api from '../api/client';
 import CountUp from './CountUp';
+import { wallDate } from '../utils/dates';
 
 interface DeadlineItem {
   card_id: number; title: string; deadline: string; board_id: number;
@@ -24,17 +25,17 @@ export default function HomeDashboard({ boardCount, ownCount }: { boardCount: nu
     const today = startOfDay();
     const now = Date.now();
     const open = list.filter((i) => !i.is_completed);
-    const overdue = open.filter((i) => new Date(i.deadline).getTime() < now);
-    const week = open.filter((i) => { const t = new Date(i.deadline).getTime(); return t >= now && t < today + 7 * DAY; });
+    const overdue = open.filter((i) => wallDate(i.deadline).getTime() < now);
+    const week = open.filter((i) => { const t = wallDate(i.deadline).getTime(); return t >= now && t < today + 7 * DAY; });
     const done = list.filter((i) => i.is_completed).length;
     const rate = list.length ? Math.round((done / list.length) * 100) : 0;
     // 14-day load: cards due each day from today
     const days = Array.from({ length: 14 }, (_, i) => {
       const s = today + i * DAY;
-      const due = list.filter((x) => { const t = new Date(x.deadline).getTime(); return t >= s && t < s + DAY; });
+      const due = list.filter((x) => { const t = wallDate(x.deadline).getTime(); return t >= s && t < s + DAY; });
       return { date: new Date(s), open: due.filter((x) => !x.is_completed).length, done: due.filter((x) => x.is_completed).length };
     });
-    const upcoming = [...open].sort((a, b) => +new Date(a.deadline) - +new Date(b.deadline)).slice(0, 5);
+    const upcoming = [...open].sort((a, b) => +wallDate(a.deadline) - +wallDate(b.deadline)).slice(0, 5);
     return { overdue: overdue.length, week: week.length, rate, done, total: list.length, days, upcoming };
   }, [items]);
 
@@ -97,7 +98,7 @@ export default function HomeDashboard({ boardCount, ownCount }: { boardCount: nu
           {items && stats.upcoming.length === 0 && <p className="panel-empty">Nothing due. Enjoy the calm.</p>}
           <ul className="upnext">
             {stats.upcoming.map((u, i) => {
-              const late = new Date(u.deadline).getTime() < Date.now();
+              const late = wallDate(u.deadline).getTime() < Date.now();
               return (
                 <li key={u.card_id} style={{ animationDelay: `${120 + i * 50}ms` }}>
                   <button onClick={() => navigate(`/boards/${u.board_id}`, { state: { openCardId: u.card_id } })}>

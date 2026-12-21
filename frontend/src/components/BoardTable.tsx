@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import { ArrowUpDown, Paperclip, MessageSquare } from 'lucide-react';
 import type { Board, Card } from '../types';
 import DeadlineBadge from './DeadlineBadge';
+import { wallDate } from '../utils/dates';
 
 type SortKey = 'title' | 'list' | 'priority' | 'deadline';
 
@@ -22,7 +23,7 @@ export default function BoardTable({ board, cardFilter, onCardClick }: {
       title: (a, b) => a.card.title.localeCompare(b.card.title),
       list: (a, b) => a.listIdx - b.listIdx || a.card.position - b.card.position,
       priority: (a, b) => prio(a.card) - prio(b.card),
-      deadline: (a, b) => (a.card.deadline ? +new Date(a.card.deadline) : Infinity) - (b.card.deadline ? +new Date(b.card.deadline) : Infinity),
+      deadline: (a, b) => (a.card.deadline ? +wallDate(a.card.deadline) : Infinity) - (b.card.deadline ? +wallDate(b.card.deadline) : Infinity),
     };
     return out.sort((a, b) => cmp[sort.key](a, b) * sort.dir);
   }, [lists, cardFilter, sort]);

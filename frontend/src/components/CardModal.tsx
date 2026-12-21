@@ -61,7 +61,8 @@ function getLabelTextColor(hex: string) {
   return lum > 0.5 ? '#000' : '#fff';
 }
 
-const TODAY_DATE = new Date().toISOString().slice(0, 10);
+// today in the person's own time zone (toISOString would give the UTC date, which is still "yesterday" early in the morning here)
+const TODAY_DATE = (() => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; })();
 
 function parseDeadline(dl: string | null) {
   if (!dl) return { date: '', time: '' };

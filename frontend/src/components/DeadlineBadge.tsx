@@ -1,5 +1,6 @@
 import { CalendarDays } from 'lucide-react';
 import { format, isPast, isToday, isTomorrow, differenceInDays } from 'date-fns';
+import { wallDate } from '../utils/dates';
 
 interface Props {
   deadline: string | null;
@@ -8,7 +9,7 @@ interface Props {
 
 export default function DeadlineBadge({ deadline, completed }: Props) {
   if (!deadline) return null;
-  const date = new Date(deadline);
+  const date = wallDate(deadline);
 
   let label = format(date, 'MMM d');
   let cls = 'badge badge-deadline';
