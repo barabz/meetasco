@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { MoreHorizontal, ExternalLink, Pencil, Archive, X, Check } from 'lucide-react';
+import { MoreHorizontal, ExternalLink, Pencil, Archive, X, Check, LogOut } from 'lucide-react';
 import api from '../api/client';
 import type { BoardSummary } from '../types';
-import { askConfirm } from '../utils/dialog';
+import { askConfirm, showToast } from '../utils/dialog';
 
 const COLORS = ['#D97757', '#C46644', '#7B8C60', '#5A90A8', '#B85040', '#8b5cf6', '#ec4899', '#14b8a6', '#eab308', '#64748b'];
 const errText = (e: unknown, fb: string) => {
@@ -114,6 +114,13 @@ export default function BoardCardMenu({ board, isOwner, onOpen, onSaved, onArchi
     };
   }, [open]);
 
+  const leave = async () => {
+    setOpen(false);
+    if (!(await askConfirm({ title: `Leave "${board.title}"?`, message: "You'll lose access to this board and be taken off its cards. To come back, someone has to invite you again.", confirmLabel: 'Leave board', danger: true }))) return;
+    try { await api.post(`/api/boards/${board.id}/leave`); onArchived(board.id); showToast(`You left "${board.title}"`); }
+    catch (e) { setError(errText(e, 'Could not leave the board')); window.setTimeout(() => setError(''), 5000); }
+  };
+
   const archive = async () => {
     setOpen(false);
     if (!(await askConfirm(`Archive "${board.title}"? It will be hidden from your boards, and you can restore it later.`))) return;
@@ -135,7 +142,9 @@ export default function BoardCardMenu({ board, isOwner, onOpen, onSaved, onArchi
               <button role="menuitem" onClick={() => { setOpen(false); setEditing(true); }}><Pencil size={14} /> Edit board</button>
               <button role="menuitem" className="danger" onClick={archive}><Archive size={14} /> Archive board</button>
             </>
-          ) : <p className="bcm-note">Only the board owner can edit or archive it.</p>}
+          ) : (
+            <button role="menuitem" className="danger" onClick={leave}><LogOut size={14} /> Leave board</button>
+          )}
         </div>,
         document.body,
       )}

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Download, Paperclip, ImageOff } from 'lucide-react';
+import { X, Download, Paperclip, ImageOff, Copy, Check, Trash2 } from 'lucide-react';
+import { copyImageToClipboard } from '../utils/image';
 import api from '../api/client';
 import type { Attachment } from '../types';
 
@@ -42,18 +43,27 @@ export function AttachmentThumb({ a, onOpen }: { a: Attachment; onOpen: (url: st
   );
 }
 
-/** Full-size image viewer, like Trello's. Escape or a click outside closes it. */
-export function ImageViewer({ url, name, onClose, onDownload }: { url: string; name: string; onClose: () => void; onDownload: () => void }) {
+/** Full-size image viewer, like Trello's: Copy, Download and (when allowed) Delete. Escape or a click outside closes it. */
+export function ImageViewer({ url, name, onClose, onDownload, onDelete, deleteLabel = 'Delete' }: {
+  url: string; name: string; onClose: () => void; onDownload: () => void; onDelete?: () => void; deleteLabel?: string;
+}) {
+  const [copied, setCopied] = useState<'idle' | 'ok' | 'fail'>('idle');
   useEffect(() => {
     const k = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.stopPropagation(); onClose(); } };
     window.addEventListener('keydown', k, true);
     return () => window.removeEventListener('keydown', k, true);
   }, [onClose]);
+  const copy = async () => {
+    try { await copyImageToClipboard(url); setCopied('ok'); } catch { setCopied('fail'); }
+    window.setTimeout(() => setCopied('idle'), 1800);
+  };
   return createPortal(
     <div className="att-viewer" role="dialog" aria-modal="true" aria-label={name} onMouseDown={(e) => { if (e.target === e.currentTarget) onClose(); }}>
       <header className="att-viewer-bar">
         <span className="att-viewer-name">{name}</span>
+        <button className="att-viewer-btn" onClick={copy}>{copied === 'ok' ? <><Check size={15} /> Copied</> : copied === 'fail' ? 'Copy blocked: right-click the image › Copy image' : <><Copy size={15} /> Copy</>}</button>
         <button className="att-viewer-btn" onClick={onDownload}><Download size={15} /> Download</button>
+        {onDelete && <button className="att-viewer-btn att-viewer-btn--danger" onClick={onDelete}><Trash2 size={15} /> {deleteLabel}</button>}
         <button className="att-viewer-btn" onClick={onClose} aria-label="Close"><X size={16} /></button>
       </header>
       <img src={url} alt={name} className="att-viewer-img" onMouseDown={(e) => e.stopPropagation()} />

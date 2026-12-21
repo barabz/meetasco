@@ -25,7 +25,14 @@ export function renderMarkdown(src: string): string {
   const flushPara = () => { if (para.length) { out.push(`<p>${para.map(inline).join('<br/>')}</p>`); para = []; } };
   const closeList = () => { if (list) { out.push(`</${list}>`); list = null; } };
 
+  let code: string[] | null = null;   // inside a ``` code block
   for (const line of lines) {
+    if (code) {
+      if (/^\s*```\s*$/.test(line)) { out.push(`<pre class="md-code"><code>${esc(code.join('\n'))}</code></pre>`); code = null; }
+      else code.push(line);
+      continue;
+    }
+    if (/^\s*```/.test(line)) { flushPara(); closeList(); code = []; continue; }
     const h = line.match(/^(#{1,3})\s+(.*)$/);
     const ul = line.match(/^\s*[-*]\s+(.*)$/);
     const ol = line.match(/^\s*\d+\.\s+(.*)$/);
@@ -40,6 +47,7 @@ export function renderMarkdown(src: string): string {
     else if (!line.trim()) { flushPara(); closeList(); }
     else { closeList(); para.push(line); }
   }
+  if (code) out.push(`<pre class="md-code"><code>${esc(code.join('\n'))}</code></pre>`);
   flushPara(); closeList();
   return out.join('');
 }
