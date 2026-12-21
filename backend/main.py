@@ -4037,6 +4037,14 @@ def merge_duplicate(flag_id: int, body: MergeBody, db: Session = Depends(get_db)
 _spa_index: dict = {}
 
 
+# Claude connector (MCP) and the personal access tokens it signs in with
+import sys as _sys
+import mcp_server
+mcp_server.register(app, _sys.modules[__name__])
+import mcp_oauth
+mcp_oauth.register(app, _sys.modules[__name__])
+
+
 @app.get("/{full_path:path}", include_in_schema=False)
 def spa_fallback(full_path: str, request: Request):
     if full_path.startswith(("api/", "uploads/", "ws/")) or full_path in ("api", "uploads"):

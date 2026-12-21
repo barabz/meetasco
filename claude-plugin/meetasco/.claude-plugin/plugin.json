@@ -1,0 +1,8 @@
+{
+  "name": "meetasco",
+  "version": "1.0.0",
+  "description": "Connect Claude to meetasco: read and update boards, lists and cards, and build reports on who did what.",
+  "author": { "name": "meetasco" },
+  "homepage": "https://meetasco.vercel.app",
+  "keywords": ["meetasco", "kanban", "project management", "trello", "mcp", "reports"]
+}

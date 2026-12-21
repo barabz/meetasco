@@ -2,6 +2,7 @@ import { useEffect, useId, useState, type FormEvent } from 'react';
 import { Check, X, Eye, EyeOff, Moon, Sun, UserRound, KeyRound, Palette, Loader2 } from 'lucide-react';
 import api from '../api/client';
 import Layout from '../components/Layout';
+import ConnectClaudeCard from '../components/ConnectClaudeCard';
 import { useAuth } from '../context/AuthContext';
 import { useTheme } from '../context/ThemeContext';
 import { passwordRules } from '../utils/password';
@@ -76,7 +77,7 @@ export default function SettingsPage() {
       <div className="st-page">
         <header className="st-head">
           <h1>Settings</h1>
-          <p>Your profile, password and how meetasco looks for you.</p>
+          <p>Your profile, password, Claude connection and how meetasco looks for you.</p>
         </header>
 
         <form className="st-card" onSubmit={saveProfile} noValidate>
@@ -135,6 +136,8 @@ export default function SettingsPage() {
           {pwNote && <Note {...pwNote} />}
           <div className="st-actions"><button className="btn-primary" type="submit" disabled={pwSaving}>{pwSaving ? <><Loader2 size={14} className="spin" /> Changing…</> : 'Change password'}</button></div>
         </form>
+
+        <ConnectClaudeCard />
 
         <section className="st-card">
           <h2><Palette size={17} /> Appearance</h2>

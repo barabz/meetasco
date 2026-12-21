@@ -140,6 +140,16 @@ Frontend overrides (rarely needed): `VITE_API_URL` (API address) and `VITE_REALT
 
 ---
 
+## Claude connector (MCP)
+
+meetasco has a built-in [MCP](https://modelcontextprotocol.io) server at `/api/mcp` (`backend/mcp_server.py`),
+so Claude can work on boards: 37 tools covering boards, lists, cards, checklists, comments, labels, members,
+the activity log and reports (`member_report`, `board_summary`, `team_workload`).
+
+- Sign-in is OAuth 2.1 ("Sign in with meetasco", `backend/mcp_oauth.py`): claude.ai, Claude Desktop and Claude Code discover it, register themselves and send the user to the consent page (`/connect/authorize`). Personal access tokens (`mtk_…`) also work for scripts. Claude acts as that user, with their board permissions; everything is stored hashed and can be disconnected in **Settings → Connect Claude**.
+- The Claude Code plugin is in `claude-plugin/meetasco` and listed in `.claude-plugin/marketplace.json`, so users can run `/plugin marketplace add barabz/meetasco` then `/plugin install meetasco@meetasco`. See `claude-plugin/meetasco/README.md`.
+- Database: run `python migrate_v14.py` and `python migrate_v15.py` once (tokens and OAuth tables).
+
 ## Deploying
 
 The repo deploys to Vercel as two **services** (see `vercel.json`):
