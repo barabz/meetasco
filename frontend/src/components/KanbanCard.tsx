@@ -1,4 +1,4 @@
-import { GripVertical, CalendarClock, CheckSquare, MessageSquare, Paperclip, Flag } from 'lucide-react';
+import { GripVertical, CalendarClock, CheckSquare, MessageSquare, Paperclip, Flag, Check } from 'lucide-react';
 import type { Card } from '../types';
 import DeadlineBadge from './DeadlineBadge';
 import { descProgress } from '../utils/descChecklist';
@@ -10,9 +10,11 @@ interface Props {
   isDragging?: boolean;
   dragDisabled?: boolean;
   idPrefix?: string;
+  /** tick the card off as done (or not), straight from the board */
+  onToggleDone?: (card: Card) => void;
 }
 
-export default function KanbanCard({ card, onClick, onPointerDownDrag, isDragging, dragDisabled }: Props) {
+export default function KanbanCard({ card, onClick, onPointerDownDrag, isDragging, dragDisabled, onToggleDone }: Props) {
   const items = (card.checklists ?? []).flatMap((c) => c.items);
   const done = items.filter((i) => i.is_done).length;
   const dp = descProgress(card.description);
@@ -57,7 +59,17 @@ export default function KanbanCard({ card, onClick, onPointerDownDrag, isDraggin
           </div>
         )}
 
-        <span className={`card-title${card.is_completed ? ' completed' : ''}`}>{card.title}</span>
+        <div className={`card-title-row${onToggleDone ? ' can-check' : ''}`}>
+          {onToggleDone && (
+            <button type="button" className={`card-check${card.is_completed ? ' on' : ''}`} role="checkbox" aria-checked={!!card.is_completed}
+              aria-label={card.is_completed ? `Mark "${card.title}" as not done` : `Mark "${card.title}" as done`}
+              title={card.is_completed ? 'Mark as not done' : 'Mark as done'}
+              onClick={(e) => { e.stopPropagation(); onToggleDone(card); }}>
+              {card.is_completed && <Check size={11} strokeWidth={3.2} />}
+            </button>
+          )}
+          <span className={`card-title${card.is_completed ? ' completed' : ''}`}>{card.title}</span>
+        </div>
         {/* the description line is hidden on cards, but its space is kept so cards keep their rhythm */}
         {preview && <div className="card-desc-space" aria-hidden="true" />}
 

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { undoKey } from '../utils/useHistory';
 import { Bold, Italic, List, ListOrdered, ListChecks, Link2, ChevronDown, Type, Heading1, Heading2, Heading3, Pilcrow, Code, SquareCode, Loader2, Maximize2, Copy, Download, Trash2 } from 'lucide-react';
 import { inline } from '../utils/markdown';
 import { copyImageToClipboard, downloadImage, fileNameOf } from '../utils/image';
@@ -307,13 +308,56 @@ export default function LiveDescEditor({ value, onChange, onBlur, autoFocus, ini
   const [viewer, setViewer] = useState<{ url: string; name: string; el: HTMLElement } | null>(null);
   const [copyNote, setCopyNote] = useState('');
 
-  const emit = () => {
+  // ── Undo / redo: the editor builds its own lines, so the browser's history can't follow it.
+  // Every change is recorded here (typing in quick succession is one step; pastes, images and
+  // formatting are steps of their own) and Ctrl+Z / Ctrl+Y walk through it.
+  type Snap = { html: string; block: number; offset: number };
+  const hist = useRef<{ past: Snap[]; future: Snap[]; cur: Snap | null; at: number }>({ past: [], future: [], cur: null, at: 0 });
+  const snap = (el: HTMLElement): Snap => {
+    const b = currentBlock(el);
+    return { html: el.innerHTML, block: b ? Array.prototype.indexOf.call(el.children, b) : -1, offset: b ? offsetInBlock(b) : 0 };
+  };
+  const record = (el: HTMLElement, typing: boolean) => {
+    const h = hist.current, s = snap(el), now = Date.now();
+    if (!h.cur) { h.cur = s; return; }
+    if (h.cur.html === s.html) { h.cur = s; return; }            // only the cursor moved
+    if (!typing || now - h.at > 800) { h.past.push(h.cur); if (h.past.length > 200) h.past.shift(); }
+    h.cur = s; h.future = []; h.at = typing ? now : 0;
+  };
+  const restore = (s: Snap) => {
+    const el = root.current; if (!el) return;
+    selectImage(null);
+    el.innerHTML = s.html;
+    el.querySelectorAll('.lde-raw.is-selected').forEach((n) => n.classList.remove('is-selected'));
+    const md = serialize(el);
+    last.current = md;
+    setEmpty(!md.trim());
+    onChange(md);
+    el.focus({ preventScroll: true });
+    const b = (el.children[s.block] ?? el.lastElementChild) as HTMLElement | null;
+    if (b && b.dataset.t !== 'raw') placeCaret(b, s.offset);
+  };
+  const undo = () => {
+    const h = hist.current, el = root.current;
+    if (!el) return;
+    if (h.cur && h.cur.html !== el.innerHTML) record(el, false);   // something not yet recorded
+    const p = h.past.pop(); if (!p || !h.cur) return;
+    h.future.push(h.cur); h.cur = p; h.at = 0; restore(p);
+  };
+  const redo = () => {
+    const h = hist.current;
+    const n = h.future.pop(); if (!n || !h.cur) return;
+    h.past.push(h.cur); h.cur = n; h.at = 0; restore(n);
+  };
+
+  const emit = (typing = false) => {
     const el = root.current; if (!el) return;
     ensureShape(el);
     const md = serialize(el);
     last.current = md;
     setEmpty(!md.trim());
     onChange(md);
+    record(el, typing);
   };
 
   // build the editor once from the markdown, then put the cursor where the person clicked
@@ -322,6 +366,7 @@ export default function LiveDescEditor({ value, onChange, onBlur, autoFocus, ini
     const blocks = parse(value);
     el.replaceChildren(...(blocks.length ? blocks : [{ t: 'p' as BType, text: '', line: 0 }]).map(blockEl));
     ensureShape(el);
+    hist.current = { past: [], future: [], cur: { html: el.innerHTML, block: -1, offset: 0 }, at: 0 };
     if (initialCursor == null) { if (autoFocus) { el.focus(); const lastB = el.lastElementChild as HTMLElement; if (lastB) placeCaret(lastB, Infinity); } return; }
     // which line, and how far into its visible text?
     const before = value.replace(/\r/g, '').slice(0, initialCursor);
@@ -353,7 +398,19 @@ export default function LiveDescEditor({ value, onChange, onBlur, autoFocus, ini
     last.current = value;
     el.replaceChildren(...parse(value).map(blockEl));
     setEmpty(!value.trim());
-  }, [value]);
+    record(el, false);
+  }, [value]);   // eslint-disable-line react-hooks/exhaustive-deps
+
+  // "Undo" / "Redo" from the right-click menu go through the same history
+  useEffect(() => {
+    const el = root.current; if (!el) return;
+    const before = (e: InputEvent) => {
+      if (e.inputType === 'historyUndo') { e.preventDefault(); undo(); }
+      else if (e.inputType === 'historyRedo') { e.preventDefault(); redo(); }
+    };
+    el.addEventListener('beforeinput', before);
+    return () => el.removeEventListener('beforeinput', before);
+  });
 
   useEffect(() => {
     if (!menu) return;
@@ -442,6 +499,8 @@ export default function LiveDescEditor({ value, onChange, onBlur, autoFocus, ini
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     const el = root.current!;
+    const u = undoKey(e);
+    if (u) { e.preventDefault(); e.stopPropagation(); if (u === 'undo') undo(); else redo(); return; }
     // an image is selected: delete it, step off it, or leave it be
     if (selImg) {
       if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); removeImage(selImg); return; }
@@ -556,7 +615,7 @@ export default function LiveDescEditor({ value, onChange, onBlur, autoFocus, ini
         }
       }
     }
-    emit();
+    emit(true);
   };
 
   // clicking a checkbox ticks it; the click never moves the cursor there

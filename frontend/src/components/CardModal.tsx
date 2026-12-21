@@ -1,12 +1,13 @@
 import { useState, useEffect, useLayoutEffect, useRef, useCallback } from 'react';
 import { createPortal } from 'react-dom';
-import { X, Trash2, Check, MessageSquare, Send, Pencil, Paperclip, Download, Plus, Search, Tag, Lock, Flag, Archive, Palette, History, GitMerge } from 'lucide-react';
+import { X, Trash2, Check, MessageSquare, Pencil, Paperclip, Download, Plus, Search, Tag, Lock, Flag, Archive, Palette, History, GitMerge } from 'lucide-react';
 import type { Card, User, List, Label, Comment, Attachment, UserPerms, Priority, Activity } from '../types';
 import ChecklistSection from './ChecklistSection';
 import PriorityManager from './PriorityManager';
 import ActivityFeed from './ActivityFeed';
 import DescriptionView from './DescriptionView';
 import LiveDescEditor from './LiveDescEditor';
+import CommentBox, { CommentContent } from './CommentBox';
 import { AttachmentThumb, ImageViewer } from './AttachmentPreview';
 import RevisionModal from './RevisionModal';
 import type { DescItem } from '../utils/descChecklist';
@@ -96,6 +97,14 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
   const [startDate, setStartDate] = useState(card.start_date ? card.start_date.slice(0, 10) : '');
   const [showPriority, setShowPriority] = useState(false);
   const [showCover, setShowCover] = useState(false);
+  // what is saved on the server for the fields the Save button covers; Save only shows when something differs
+  const [saved, setSaved] = useState(() => ({
+    title: card.title, desc: card.description ?? '', date: init.date, time: init.time,
+    start: card.start_date ? card.start_date.slice(0, 10) : '',
+  }));
+  const dirty = (title.trim() || card.title) !== saved.title || (desc ?? '') !== saved.desc
+    || deadlineDate !== saved.date || (!!deadlineDate && (deadlineTime || '00:00') !== (saved.time || '00:00'))
+    || startDate !== saved.start;
 
   // The priority and cover pickers open under their button; when that button is near the edge of the
   // card window they would be cut off, so slide them back inside the visible area.
@@ -142,9 +151,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
 
   // Comments
   const [comments, setComments]     = useState<Comment[]>([]);
-  const [newComment, setNewComment] = useState('');
   const [editingCid, setEditingCid] = useState<number | null>(null);
-  const [editContent, setEditContent] = useState('');
   const commentsEndRef = useRef<HTMLDivElement>(null);
 
   // Attachments
@@ -239,6 +246,7 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
     try {
       const { data } = await api.put(`/api/cards/${card.id}`, patch);
       onUpdated(data);
+      if (typeof patch.description === 'string') setSaved((s) => ({ ...s, desc: patch.description as string }));
     } catch {
       denyPerm("You don't have permission to edit cards");
     }
@@ -318,21 +326,32 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
   );
 
   // ── Comments ────────────────────────────────────────────────────────────────
-  const handleAddComment = async () => {
-    if (!newComment.trim() || commentLock.current) return;
+  const handleAddComment = async (content: string) => {
+    if (!content.trim() || commentLock.current) return;
     commentLock.current = true;
-    const { data } = await api.post(`/api/cards/${card.id}/comments`, { content: newComment.trim() }).finally(() => { commentLock.current = false; });
-    setComments((prev) => [...prev, data]);
-    setNewComment('');
-    setTimeout(() => commentsEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+    try {
+      const { data } = await api.post(`/api/cards/${card.id}/comments`, { content });
+      setComments((prev) => [...prev, data]);
+      setTimeout(() => commentsEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 50);
+    } catch {
+      showToast("Couldn't post the comment. Please try again.", 'error');
+      throw new Error('not sent');            // keep what was typed
+    } finally {
+      commentLock.current = false;
+    }
   };
 
-  const handleEditComment = async (commentId: number) => {
-    if (!editContent.trim()) return;
-    const { data } = await api.put(`/api/comments/${commentId}`, { content: editContent.trim() });
-    setComments((prev) => prev.map((c) => (c.id === commentId ? data : c)));
-    setEditingCid(null);
+  const handleEditComment = async (commentId: number, content: string) => {
+    if (!content.trim()) return;
+    try {
+      const { data } = await api.put(`/api/comments/${commentId}`, { content });
+      setComments((prev) => prev.map((c) => (c.id === commentId ? data : c)));
+      setEditingCid(null);
+    } catch {
+      showToast("Couldn't save the comment. Please try again.", 'error');
+    }
   };
+  const addAttachment = (a: Attachment) => setAttachments((prev) => (prev.some((x) => x.id === a.id) ? prev : [...prev, a]));
 
   const handleDeleteComment = async (commentId: number) => {
     await api.delete(`/api/comments/${commentId}`);
@@ -822,34 +841,21 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
                       <span className="comment-time">{format(parseISO(c.created_at), 'MMM d, h:mm a')}</span>
                       {me?.id === c.author_id && (
                         <div className="comment-actions">
-                          <button className="comment-action-btn" onClick={() => { setEditingCid(c.id); setEditContent(c.content); }}>
+                          <button className="comment-action-btn" aria-label="Edit comment" onClick={() => setEditingCid(c.id)}>
                             <Pencil size={12} />
                           </button>
-                          <button className="comment-action-btn danger" onClick={() => handleDeleteComment(c.id)}>
+                          <button className="comment-action-btn danger" aria-label="Delete comment" onClick={() => handleDeleteComment(c.id)}>
                             <Trash2 size={12} />
                           </button>
                         </div>
                       )}
                     </div>
                     {editingCid === c.id ? (
-                      <div className="comment-edit">
-                        <textarea
-                          className="comment-textarea"
-                          value={editContent}
-                          autoFocus
-                          onChange={(e) => setEditContent(e.target.value)}
-                          onKeyDown={(e) => {
-                            if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleEditComment(c.id); }
-                            if (e.key === 'Escape') setEditingCid(null);
-                          }}
-                        />
-                        <div className="comment-edit-actions">
-                          <button className="btn-primary btn-xs" onClick={() => handleEditComment(c.id)}>Save</button>
-                          <button className="btn-ghost btn-xs" onClick={() => setEditingCid(null)}>Cancel</button>
-                        </div>
-                      </div>
+                      <CommentBox cardId={card.id} variant="edit" initial={c.content} autoFocus
+                        onSubmit={(content) => handleEditComment(c.id, content)}
+                        onCancel={() => setEditingCid(null)} onAttachmentAdded={addAttachment} />
                     ) : (
-                      <p className="comment-content">{c.content}</p>
+                      <CommentContent content={c.content} />
                     )}
                   </div>
                 </div>
@@ -865,19 +871,8 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
                 {me?.full_name[0].toUpperCase() ?? '?'}
               </div>
               <div className="comment-input-wrap">
-                <textarea
-                  className="comment-textarea"
-                  placeholder="Write a comment…  @username to mention"
-                  rows={2}
-                  value={newComment}
-                  onChange={(e) => setNewComment(e.target.value)}
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); handleAddComment(); }
-                  }}
-                />
-                <button className="comment-send-btn" onClick={handleAddComment} disabled={!newComment.trim()}>
-                  <Send size={14} />
-                </button>
+                <CommentBox cardId={card.id} variant="compose" placeholder="Write a comment…  @username to mention"
+                  onSubmit={handleAddComment} onAttachmentAdded={addAttachment} />
               </div>
             </div>
             )}
@@ -899,9 +894,11 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
             )}
           </div>
           {canEditCard ? (
-            <button className="btn-primary btn-sm" onClick={handleSave} disabled={saving}>
-              {saving ? 'Saving…' : 'Save changes'}
-            </button>
+            (dirty || saving) && (
+              <button className="btn-primary btn-sm card-save-btn" onClick={handleSave} disabled={saving}>
+                {saving ? 'Saving…' : 'Save changes'}
+              </button>
+            )
           ) : (
             <span className="perm-readonly-badge"><Lock size={12} /> Read-only</span>
           )}

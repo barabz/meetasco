@@ -5,6 +5,8 @@ import KanbanColumn from './KanbanColumn';
 import type { DragState } from './KanbanColumn';
 import api from '../api/client';
 import { enqueueSave } from '../utils/saveQueue';
+import { showToast } from '../utils/dialog';
+import { undoKey } from '../utils/useHistory';
 
 interface Props {
   board: Board;
@@ -14,6 +16,8 @@ interface Props {
   cardFilter?: (card: Card) => boolean;
   cardSort?: (a: Card, b: Card) => number;
   filtersActive?: boolean;
+  /** a sort is on: cards can still move to another list (the sort decides where they show) */
+  sortActive?: boolean;
   /** the page header owns "Add new list" */
   hideAddList?: boolean;
   /** owner / board admin: show "Manage list" in each list's menu */
@@ -28,7 +32,7 @@ interface Props {
 const EDGE = 70;        // px from a scroll edge where auto-scroll starts
 const MAX_SPEED = 18;   // px per frame
 
-export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, cardSort, filtersActive, hideAddList, canManageLists = false, onManageList, onRuleError, zoom = 1 }: Props) {
+export default function KanbanBoard({ board, onCardClick, onBoardChange, userPerms, cardFilter, cardSort, filtersActive, sortActive, hideAddList, canManageLists = false, onManageList, onRuleError, zoom = 1 }: Props) {
   const canAddList = userPerms?.can_add_list ?? true;
   const canEditCard = userPerms?.can_edit_card ?? true;
   const [addingList, setAddingList] = useState(false);
@@ -63,6 +67,47 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
       : 'Couldn’t save that move. The card was put back; please try again.'));
   };
 
+  // ── Undo / redo on the board (Ctrl+Z, Ctrl+Y / Ctrl+Shift+Z): card moves and done ticks ──
+  type Step = { label: string; undo: () => Promise<void>; redo: () => Promise<void> };
+  const undoStack = useRef<Step[]>([]);
+  const redoStack = useRef<Step[]>([]);
+  const pushStep = (st: Step) => { undoStack.current.push(st); if (undoStack.current.length > 50) undoStack.current.shift(); redoStack.current = []; };
+  type Order = { listId: number; ids: number[] };
+  const orderOf = (b: Board, listId: number): Order => ({
+    listId, ids: [...(b.lists.find((l) => l.id === listId)?.cards ?? [])].sort((a, c) => a.position - c.position || a.id - c.id).map((c) => c.id),
+  });
+  /** put lists back in these card orders (the first list is the one gaining a card, so it's saved first) */
+  const applyOrders = async (orders: Order[]) => {
+    const b = boardLatest.current;
+    const byId = new Map(b.lists.flatMap((l) => l.cards).map((c) => [c.id, c]));
+    const lists = b.lists.map((l) => {
+      const o = orders.find((x) => x.listId === l.id);
+      if (!o) return l;
+      return { ...l, cards: o.ids.map((id) => byId.get(id)).filter((c): c is Card => !!c).map((c, i) => ({ ...c, list_id: l.id, position: i })) };
+    });
+    onBoardChange({ ...b, lists });
+    await enqueueSave(async () => { for (const o of orders) await api.patch(`/api/lists/${o.listId}/cards/reorder`, { card_ids: o.ids }); });
+  };
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const u = undoKey(e);
+      if (!u || e.defaultPrevented) return;
+      const t = e.target as HTMLElement | null;
+      // typing somewhere, or a window is open: that place has its own undo
+      if (t && (t.closest('input, textarea, select, [contenteditable="true"]'))) return;
+      if (document.querySelector('.modal-overlay, .dlg-overlay, [role="dialog"]')) return;
+      const st = (u === 'undo' ? undoStack : redoStack).current.pop();
+      if (!st) return;
+      e.preventDefault();
+      (u === 'undo' ? redoStack : undoStack).current.push(st);
+      (u === 'undo' ? st.undo() : st.redo())
+        .then(() => showToast(`${u === 'undo' ? 'Undone' : 'Redone'}: ${st.label}`))
+        .catch((err) => reportSaveError(err));
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });   // eslint-disable-line react-hooks/exhaustive-deps
+
   // ── Commit a finished card move (optimistic, then persist) ───────────────────
   const commitMove = async (d: DragState) => {
     const b = boardLatest.current;
@@ -75,6 +120,8 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
     if (!moved) return;
     const withoutCard = sortedFrom.filter((c) => c.id !== d.cardId);
 
+    if (sortActive && d.fromListId === d.overListId) return;      // sorted: the order within a list comes from the sort
+    if (sortActive) d = { ...d, overIndex: toList.cards.length };  // sorted: drop at the end; the sort places it
     if (d.fromListId === d.overListId) {
       const reordered = [...withoutCard];
       reordered.splice(Math.min(d.overIndex, reordered.length), 0, moved);
@@ -84,6 +131,8 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
       const seq = ++moveSeq.current;
       try {
         await enqueueSave(() => api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: positioned.map((c) => c.id) }));
+        const before = { listId: d.fromListId, ids: sortedFrom.map((c) => c.id) }, after = { listId: d.fromListId, ids: positioned.map((c) => c.id) };
+        pushStep({ label: `moved "${moved.title}"`, undo: () => applyOrders([before]), redo: () => applyOrders([after]) });
       } catch (err) {
         if (seq === moveSeq.current) onBoardChange(b);   // nothing newer on top of it: show the saved order again
         reportSaveError(err);
@@ -106,6 +155,15 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
           await api.patch(`/api/lists/${d.overListId}/cards/reorder`, { card_ids: newTo.map((c) => c.id) });
           await api.patch(`/api/lists/${d.fromListId}/cards/reorder`, { card_ids: newFrom.map((c) => c.id) })
             .catch((err) => console.warn('could not renumber the old list', err));
+        });
+        const fromBefore = { listId: d.fromListId, ids: sortedFrom.map((c) => c.id) };
+        const toBefore = orderOf(b, d.overListId);
+        const fromAfter = { listId: d.fromListId, ids: newFrom.map((c) => c.id) };
+        const toAfter = { listId: d.overListId, ids: newTo.map((c) => c.id) };
+        pushStep({
+          label: `moved "${moved.title}" to ${toList.title}`,
+          undo: () => applyOrders([fromBefore, toBefore]),
+          redo: () => applyOrders([toAfter, fromAfter]),
         });
       } catch (err) {
         if (seq === moveSeq.current) onBoardChange(b);   // not moved on the server: put it back
@@ -333,6 +391,34 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
 
   const handleCardAdded = (listId: number, card: Card) => {
     onBoardChange({ ...board, lists: board.lists.map((l) => (l.id === listId ? { ...l, cards: [...l.cards, card] } : l)) });
+    // bring the new card into view (scrolling its list and the board) and flash it briefly
+    const show = (tries: number) => {
+      const el = containerRef.current?.querySelector<HTMLElement>(`[data-card-id="${card.id}"]`);
+      if (!el) { if (tries > 0) window.setTimeout(() => show(tries - 1), 50); return; }
+      el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' });
+      el.classList.add('is-new');
+      window.setTimeout(() => el.classList.remove('is-new'), 1600);
+    };
+    window.setTimeout(() => show(40), 0);    // up to ~2 s for the card to appear
+  };
+
+  /** Tick a card off as done (or undo it) right on the board. */
+  const handleToggleDone = async (card: Card, fromHistory = false) => {
+    const b = boardLatest.current;
+    const next = !(b.lists.flatMap((l) => l.cards).find((c) => c.id === card.id) ?? card).is_completed;
+    const apply = (val: boolean) => (bd: Board) => ({ ...bd, lists: bd.lists.map((l) => ({ ...l, cards: l.cards.map((c) => (c.id === card.id ? { ...c, is_completed: val } : c)) })) });
+    onBoardChange(apply(next)(b));
+    try {
+      await enqueueSave(() => api.put(`/api/cards/${card.id}`, { is_completed: next }));
+      if (!fromHistory) {
+        const flip = async () => { await handleToggleDone(card, true); };
+        pushStep({ label: `marked "${card.title}" ${next ? 'done' : 'not done'}`, undo: flip, redo: flip });
+      }
+    } catch (err) {
+      onBoardChange(apply(!next)(boardLatest.current));
+      if (fromHistory) throw err;
+      reportSaveError(err);
+    }
   };
 
   const handleListUpdated = (updated: List) => {
@@ -429,6 +515,7 @@ export default function KanbanBoard({ board, onCardClick, onBoardChange, userPer
           canManageList={canManageLists}
           onManage={onManageList}
           onRuleError={onRuleError}
+          onToggleDone={canEditCard ? (c) => { void handleToggleDone(c); } : undefined}
         />
       ))}
 
