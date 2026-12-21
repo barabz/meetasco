@@ -1,12 +1,20 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { AlertTriangle, HelpCircle, Info, Link2 } from 'lucide-react';
+import { AlertTriangle, HelpCircle, Info, Link2, CheckCircle2, XCircle } from 'lucide-react';
 
-import { setDialogHost, queue, type Request } from '../utils/dialog';
+import { setDialogHost, setToastListener, queue, type Request, type Toast } from '../utils/dialog';
 
 /** Shows the dialogs asked for with askConfirm / showAlert / askText (utils/dialog.ts). */
 export default function DialogHost() {
   const [cur, setCur] = useState<Request | null>(null);
+  const [toasts, setToasts] = useState<Toast[]>([]);
+  useEffect(() => {
+    setToastListener((t) => {
+      setToasts((list) => [...list.slice(-2), t]);
+      window.setTimeout(() => setToasts((list) => list.filter((x) => x.id !== t.id)), 3200);
+    });
+    return () => setToastListener(null);
+  }, []);
   const [text, setText] = useState('');
   const okRef = useRef<HTMLButtonElement>(null);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -50,9 +58,19 @@ export default function DialogHost() {
     return () => window.removeEventListener('keydown', k, true);
   });
 
-  if (!cur) return null;
+  const toastLayer = toasts.length > 0 && createPortal(
+    <div className="toasts" role="status" aria-live="polite">
+      {toasts.map((t) => (
+        <div key={t.id} className={`toast toast--${t.kind}`}>
+          {t.kind === 'success' ? <CheckCircle2 size={16} /> : <XCircle size={16} />}<span>{t.message}</span>
+        </div>
+      ))}
+    </div>,
+    document.body,
+  );
+  if (!cur) return toastLayer || null;
   const Icon = cur.kind === 'prompt' ? Link2 : cur.kind === 'alert' ? Info : cur.danger ? AlertTriangle : HelpCircle;
-  return createPortal(
+  return (<>{toastLayer}{createPortal(
     <div className="dlg-overlay" onMouseDown={(e) => { if (e.target === e.currentTarget) cancel(); }}>
       <div className={`dlg${cur.danger ? ' dlg--danger' : ''}`} role={cur.kind === 'alert' ? 'alertdialog' : 'dialog'} aria-modal="true" aria-labelledby="dlg-title" aria-describedby={cur.body ? 'dlg-body' : undefined}>
         <span className="dlg-ic" aria-hidden="true"><Icon size={18} /></span>
@@ -71,5 +89,5 @@ export default function DialogHost() {
       </div>
     </div>,
     document.body,
-  );
+  )}</>);
 }

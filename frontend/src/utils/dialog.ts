@@ -68,3 +68,12 @@ export function askText(opts: { title: string; message?: string; initial?: strin
     confirmLabel: opts.confirmLabel ?? 'OK', danger: false }) as Promise<string | null>;
 }
 
+
+/* ── short confirmation messages ("Card saved") that fade out by themselves ── */
+export interface Toast { id: number; message: string; kind: 'success' | 'error' }
+let toastListener: ((t: Toast) => void) | null = null;
+let toastSeq = 0;
+export function setToastListener(fn: ((t: Toast) => void) | null) { toastListener = fn; }
+export function showToast(message: string, kind: 'success' | 'error' = 'success') {
+  toastListener?.({ id: ++toastSeq, message, kind });
+}

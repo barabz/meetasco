@@ -14,7 +14,7 @@ import { useDuplicates } from './duplicates';
 import { useAuth } from '../context/AuthContext';
 import api from '../api/client';
 import { format, parseISO } from 'date-fns';
-import { askConfirm } from '../utils/dialog';
+import { askConfirm, showToast } from '../utils/dialog';
 
 interface Props {
   card: Card;
@@ -218,7 +218,12 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
         list_id: card.list_id,
       });
       onUpdated(data);
-      setEditingDesc(!data.description);
+      // done: close the card and say so
+      onClose();
+      showToast('Card saved');
+    } catch (e) {
+      const d = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      showToast(typeof d === 'string' ? d : "Couldn't save the card. Please try again.", 'error');
     } finally {
       setSaving(false);
     }
@@ -746,6 +751,8 @@ export default function CardModal({ card, lists, users, boardLabels, priorities,
               </div>
               {editingDesc && canEditCard ? (
                 <LiveDescEditor
+                  cardId={card.id}
+                  onAttachmentAdded={(a) => setAttachments((prev) => (prev.some((x) => x.id === a.id) ? prev : [...prev, a]))}
                   value={desc}
                   autoFocus={!!card.description}
                   initialCursor={descCursor}

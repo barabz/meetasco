@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
-import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown, CircleHelp, MoreHorizontal, Users, UserMinus } from 'lucide-react';
+import { Link2, X, Copy, Check, Plus, Trash2, Settings, Flag, History, Archive, Images, Columns3, Table2, Pencil, ArrowUpDown, ArchiveX, Sparkles, UserCog, ListPlus, GitMerge, Gauge, Lock, Eye, ZoomIn, ZoomOut, ChevronUp, ChevronDown, CircleHelp, MoreHorizontal, Users, UserMinus, LogOut } from 'lucide-react';
 import type { Board, Card, List, User, BoardPermission, UserPerms, Priority, Activity } from '../types';
 import ListSettingsModal from '../components/ListSettingsModal';
 import { whenSaved } from '../utils/saveQueue';
@@ -28,7 +28,7 @@ import { trackBoardView } from './HomePage';
 import { useWebSocket } from '../hooks/useWebSocket';
 import type { WsMessage } from '../hooks/useWebSocket';
 import Loader from '../components/Loader';
-import { askConfirm, showAlert } from '../utils/dialog';
+import { askConfirm, showAlert, showToast } from '../utils/dialog';
 
 interface BoardInvite {
   id: number;
@@ -593,6 +593,19 @@ export default function BoardDetailPage() {
     navigate('/');
   };
 
+  const leaveBoard = async () => {
+    if (!board) return;
+    if (!(await askConfirm({ title: `Leave "${board.title}"?`, message: "You'll lose access to this board and be taken off its cards. To come back, someone has to invite you again.", confirmLabel: 'Leave board', danger: true }))) return;
+    try {
+      await api.post(`/api/boards/${board.id}/leave`);
+      showToast(`You left "${board.title}"`);
+      navigate('/');
+    } catch (e) {
+      const d = (e as { response?: { data?: { detail?: string } } })?.response?.data?.detail;
+      void showAlert(d || 'Please try again.', "Couldn't leave the board");
+    }
+  };
+
   const handleCardArchived = (cardId: number) => {
     setBoard((b) => b ? { ...b, lists: b.lists.map((l) => ({ ...l, cards: l.cards.filter((c) => c.id !== cardId) })) } : b);
     setSelectedCard(null);
@@ -997,9 +1010,9 @@ export default function BoardDetailPage() {
                     ['Team workload', Gauge, () => openTool('workload')],
                     [`Possible duplicates${dups.length ? ` (${dups.length})` : ''}`, GitMerge, () => openTool('duplicates')],
                     ['Members & permissions', UserCog, () => setMembersOpen(true)],
-                    ...(isOwner ? [['Archive this board', ArchiveX, archiveBoard]] : []),
+                    ...(isOwner ? [['Archive this board', ArchiveX, archiveBoard]] : !isDemoViewer ? [['Leave board', LogOut, leaveBoard]] : []),
                   ] as [string, typeof Flag, () => void][]).map(([label, Icon, run]) => (
-                    <button key={label} role="menuitem" className={label === 'Archive this board' ? 'is-danger' : ''} onClick={() => { setMoreOpen(false); run(); }}>
+                    <button key={label} role="menuitem" className={label === 'Archive this board' || label === 'Leave board' ? 'is-danger' : ''} onClick={() => { setMoreOpen(false); run(); }}>
                       <Icon size={15} aria-hidden="true" /> {label}
                     </button>
                   ))}

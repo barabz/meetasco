@@ -5828,3 +5828,58 @@ button.member-avatar--overflow { border: none; cursor: pointer; font: inherit; }
 .member-panel-foot { border-top: 1px solid var(--border); padding: 8px; display: flex; justify-content: flex-end; }
 .member-remove-btn { display: inline-flex; align-items: center; gap: 6px; color: var(--red) !important; }
 .member-remove-btn:hover { background: color-mix(in srgb, var(--red) 9%, transparent) !important; }
+
+/* ═══ Code in descriptions (inline `code` and ``` blocks), like Trello ═══ */
+.lde code, .md-view code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; padding: 1px 6px; border-radius: 6px;
+  background: color-mix(in srgb, var(--text) 7%, transparent); border: 1px solid var(--border); color: var(--text); }
+.lde-code, .md-code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12.5px; line-height: 1.6; white-space: pre-wrap; word-break: break-word;
+  background: color-mix(in srgb, var(--text) 6%, var(--surface)); border: 1px solid var(--border); border-radius: 10px; padding: 10px 12px; margin: 6px 0; color: var(--text); tab-size: 2; }
+.md-code code { background: none; border: none; padding: 0; font-size: inherit; }
+.lde-uploading { display: inline-flex; align-items: center; gap: 5px; font-size: 12px; color: var(--brand); margin-left: 6px; }
+
+/* images in descriptions: a sensible size while editing and reading (click opens full size in reading view) */
+.lde-raw img { max-width: min(100%, 560px); max-height: 320px; width: auto; object-fit: contain; border: 1px solid var(--border); }
+.md-img img, .dc-md .md-img img { max-width: min(100%, 560px); max-height: 360px; width: auto; height: auto; object-fit: contain; border-radius: 10px; border: 1px solid var(--border); }
+
+/* short "Card saved" style messages */
+.toasts { position: fixed; left: 50%; bottom: 28px; transform: translateX(-50%); z-index: 3100; display: flex; flex-direction: column; gap: 8px; align-items: center; pointer-events: none; }
+.toast { display: inline-flex; align-items: center; gap: 8px; padding: 10px 16px; border-radius: 12px; background: var(--text); color: var(--surface); font-size: 13.5px; font-weight: 600;
+  box-shadow: var(--shadow-lift); animation: toastIn .25s var(--ease-out, ease) both; pointer-events: auto; }
+.toast--success svg { color: #4ade80; }
+.toast--error { background: var(--red); color: #fff; }
+@keyframes toastIn { from { opacity: 0; transform: translateY(10px) scale(.97); } to { opacity: 1; transform: none; } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+/* code rows in the editor join into one block */
+.lde-code { margin: 0; border-radius: 0; border-top-width: 0; border-bottom-width: 0; padding-top: 1px; padding-bottom: 1px; }
+.lde-b:not(.lde-code) + .lde-code, .lde-code:first-child { margin-top: 6px; border-top-width: 1px; border-top-left-radius: 10px; border-top-right-radius: 10px; padding-top: 8px; }
+.lde-code:has(+ .lde-b:not(.lde-code)), .lde-code:last-child { margin-bottom: 6px; border-bottom-width: 1px; border-bottom-left-radius: 10px; border-bottom-right-radius: 10px; padding-bottom: 8px; }
+
+/* ═══ Images inside the description editor: pick, view, copy, download, remove ═══ */
+.lde-wrap { position: relative; }
+.lde-raw { cursor: pointer; padding: 2px 0; }
+.lde-raw img { transition: box-shadow .15s, outline-color .15s; outline: 2px solid transparent; outline-offset: 2px; border-radius: 10px; }
+.lde-raw:hover img { outline-color: color-mix(in srgb, var(--brand) 35%, transparent); }
+.lde-raw.is-selected img { outline-color: var(--brand); box-shadow: 0 0 0 5px var(--brand-soft); }
+.lde-imgbar { position: absolute; z-index: 5; transform: translateX(-100%); display: flex; gap: 2px; padding: 4px; border-radius: 12px;
+  background: var(--surface); border: 1px solid var(--border); box-shadow: var(--shadow-lift); animation: modalIn .14s var(--ease-out, ease) both; }
+.lde-imgbar button { display: inline-flex; align-items: center; gap: 5px; height: 30px; padding: 0 10px; border: none; border-radius: 8px; background: none;
+  color: var(--text); font-size: 12.5px; font-weight: 600; cursor: pointer; white-space: nowrap; }
+.lde-imgbar button:hover, .lde-imgbar button:focus-visible { background: var(--surface-2); outline: none; }
+.lde-imgbar button.danger { color: var(--red); }
+.lde-imgbar button.danger:hover { background: color-mix(in srgb, var(--red) 9%, transparent); }
+.dc-md img { cursor: zoom-in; }
+.att-viewer-btn--danger { border-color: rgba(255,120,120,.5) !important; color: #ffb4b4 !important; }
+.att-viewer-btn--danger:hover { background: rgba(239,68,68,.25) !important; }
+@media (max-width: 640px) { .lde-imgbar { transform: none; left: 8px !important; flex-wrap: wrap; } .lde-imgbar button { padding: 0 8px; } }
+/* image toolbar: placed from the right edge (no transform, so its pop-in animation can't push it out), never wider than the editor */
+.lde-imgbar { transform: none !important; max-width: calc(100% - 16px); flex-wrap: wrap; justify-content: flex-end; }
+
+
+/* ═══ Card window on phones: details full width, comments stacked underneath ═══ */
+@media (max-width: 760px) {
+  .card-modal .modal-body { flex-direction: column; overflow-y: auto !important; }
+  .card-modal .modal-main { overflow: visible; padding: 16px; }
+  .card-modal .modal-resize-handle { display: none; }
+  .card-modal .modal-comments-panel { width: auto !important; min-width: 0 !important; max-width: none !important; overflow: visible;
+    border-left: none !important; border-top: 1px solid var(--border); min-height: 320px; }
+}

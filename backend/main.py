@@ -959,9 +959,33 @@ def remove_board_member(board_id: int, user_id: int, db: Session = Depends(get_d
         raise HTTPException(404, "Member not found")
     target = db.query(models.User).filter(models.User.id == user_id).first()
     _log(db, board_id, current_user, "member.removed", "member", user_id, target.full_name if target else "")
-    db.delete(member)
+    _drop_member(board_id, member, db)
     db.commit()
     manager.send(board_id, {"type": "member_removed", "user_id": user_id})
+
+
+def _drop_member(board_id: int, member: models.BoardMember, db: Session):
+    """Take someone off the board: off every card they were assigned to here, then out of the members."""
+    card_ids = db.query(models.Card.id).join(models.List, models.List.id == models.Card.list_id).filter(models.List.board_id == board_id)
+    db.execute(models.card_members.delete().where(models.card_members.c.user_id == member.user_id,
+                                                  models.card_members.c.card_id.in_(card_ids)))
+    db.delete(member)
+
+
+@app.post("/api/boards/{board_id}/leave", status_code=204)
+def leave_board(board_id: int, db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    """Leave a board you joined. The owner can't leave; they hand the board over (or archive it) instead."""
+    board = _get_board_or_404(board_id, db)
+    if board.owner_id == current_user.id:
+        raise HTTPException(400, "You own this board. Make someone else the owner first (Members), or archive the board.")
+    member = db.query(models.BoardMember).filter(models.BoardMember.board_id == board_id,
+                                                 models.BoardMember.user_id == current_user.id).first()
+    if not member:
+        raise HTTPException(404, "You're not a member of this board")
+    _log(db, board_id, current_user, "member.left", "member", current_user.id, current_user.full_name)
+    _drop_member(board_id, member, db)
+    db.commit()
+    manager.send(board_id, {"type": "member_removed", "user_id": current_user.id})
 
 
 # ── Board Permissions ─────────────────────────────────────────────────────────
@@ -1918,7 +1942,9 @@ def delete_attachment(attachment_id: int, db: Session = Depends(get_db), current
         raise HTTPException(403)
     card = attachment.card
     board_id = card.list.board_id
-    storage.delete(attachment.stored_name)
+    # an image that's also shown in the description keeps its file until it's taken out of the description
+    if f"/uploads/{attachment.stored_name}" not in (card.description or ""):
+        storage.delete(attachment.stored_name)
     _log(db, board_id, current_user, "attachment.removed", "card", card.id, card.title, attachment.filename, card_id=card.id)
     db.delete(attachment)
     db.commit()
@@ -2059,6 +2085,9 @@ def _purge_board_files(board: models.Board):
         for card in lst.cards:
             for att in card.attachments:
                 _remove_file(att.stored_name)
+            # images pasted into the card's description
+            for name in re.findall(r"/uploads/(desc_[A-Za-z0-9_.-]+)", card.description or ""):
+                _remove_file(name)
 
 
 def _file_size_total(db: Session) -> int:
@@ -3535,6 +3564,36 @@ def _feedback_out(f: models.Feedback, admin: bool = False) -> dict:
         out["user"] = {"id": u.id, "full_name": u.full_name, "username": u.username, "email": u.email,
                        "avatar_color": u.avatar_color} if u else None
     return out
+
+
+@app.post("/api/cards/{card_id}/images")
+def upload_card_image(card_id: int, file: UploadFile = File(...), db: Session = Depends(get_db), current_user: models.User = Depends(auth.get_current_user)):
+    """An image pasted or dropped into a card description. Stored like other uploads; the description links it."""
+    card = _card_or_404(card_id, db)
+    _check_perm(card.list.board_id, current_user, "can_edit_card", db)
+    ext = os.path.splitext(file.filename or "")[1].lower()
+    ctype = (file.content_type or "").lower()
+    if ext not in {".png", ".jpg", ".jpeg", ".gif", ".webp"} and not ctype.startswith("image/"):
+        raise HTTPException(400, "Only images can be added (PNG, JPG, GIF or WebP).")
+    if ext not in {".png", ".jpg", ".jpeg", ".gif", ".webp"}:
+        ext = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif", "image/webp": ".webp"}.get(ctype, ".png")
+    data = file.file.read()
+    limit = 4 if os.getenv("VERCEL") else 8
+    if len(data) > limit * 1024 * 1024:
+        raise HTTPException(413, f"That image is too large (limit {limit} MB).")
+    name = f"desc_{card_id}_{uuid.uuid4().hex}{ext}"
+    storage.save(name, data, ctype or "image/png")
+    # the same file also shows under the card's attachments (one copy in storage)
+    original = os.path.basename(file.filename or "")
+    if not original or original.lower() in ("image.png", "blob", "pasted-image.png", "pasted-image.jpg"):
+        original = f"Pasted image {datetime.now(timezone.utc):%Y-%m-%d %H%M%S}{ext}"
+    att = models.Attachment(filename=original, stored_name=name, file_size=len(data),
+                            content_type=ctype or "image/png", card_id=card_id, uploader_id=current_user.id)
+    db.add(att)
+    _log(db, card.list.board_id, current_user, "attachment.added", "card", card.id, card.title, att.filename, card_id=card.id)
+    db.commit()
+    db.refresh(att)
+    return {"url": f"/uploads/{name}", "attachment": schemas.AttachmentOut.model_validate(att).model_dump(mode="json")}
 
 
 @app.post("/api/feedback/images")
